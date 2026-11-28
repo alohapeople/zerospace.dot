@@ -1,6 +1,20 @@
 # Downloads
 
-The first public macOS installer is being prepared. An installable release will be listed here with its download and SHA-256 checksum.
+### R219 for Apple Silicon · preproduction
+
+Use the [guided installation](../README.md#install) or download the [release archive](https://github.com/alohapeople/zerospace.dot/releases/download/r219/ZeroSpace-R219-macos-arm64.tar.gz). The archive is about 333 MiB. Its SHA-256 digest is:
+
+```text
+b283b7034a770da7203d0acf0c3701e37e5cbe6f15232446bc74bbe90bb94958
+```
+
+To install manually, verify the archive, extract it and run this command from the extracted `R219` directory:
+
+```sh
+/bin/sh ./zerospace-bootstrap-1.1.0.sh --source "$PWD" --expected-manifest-sha256 fb4854b49dae50b7679450cd1f8334ee309d462693f4db6bdb235ad7217de500 --gui
+```
+
+### Component downloads
 
 | Component | Version | Distribution |
 | --- | --- | --- |

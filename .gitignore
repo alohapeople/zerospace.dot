@@ -26,3 +26,5 @@ downloads/*
 *.tar.xz
 *.safetensors
 *.log
+
+*.pyz
