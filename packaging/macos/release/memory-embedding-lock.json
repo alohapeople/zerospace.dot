@@ -1,0 +1,69 @@
+{
+  "version": "gemma2-int8-512-v1",
+  "model_revision": "ff05f132b20ff7fae661e4eb19b4c30562d5a032",
+  "files": {
+    "README.md": "05d2fb09fe809e53b142a34273938894844d09bad622edb95dd94e3d1b22b683",
+    "config.json": "70812223901326268d78ce3426d14c7a802a36463322d4a5869326e3fc350fb5",
+    "config_sentence_transformers.json": "031e56a498d33c349ab489a21885bcfe25b4fcba841149dc99e1e90d4a7c28f5",
+    "model.safetensors": "fc476131487402348af6d963455edf7da8d25fcae37e38f493d4c7d1c41f7607",
+    "tokenizer.json": "4d777ef5bdc1aa36227abdfb77c3e49e7b9c892d16e1b6bda41c393504828be4",
+    "tokenizer_config.json": "17bd5d6e9364ca49a534e1502076593317c298d4a663623091ed45388f004874"
+  },
+  "packages": {
+    "Jinja2": "3.1.6",
+    "MarkupSafe": "3.0.4",
+    "PyYAML": "6.0.4",
+    "anyio": "4.16.0",
+    "certifi": "2026.11.20",
+    "charset-normalizer": "3.5.3",
+    "filelock": "4.3.1",
+    "h11": "0.16.0",
+    "httpcore2": "2.16.2",
+    "httpx2": "2.16.2",
+    "huggingface_hub": "2.5.0",
+    "idna": "3.20",
+    "mlx": "0.32.5",
+    "mlx-metal": "0.32.5",
+    "mlx-vlm": "0.8.1",
+    "numpy": "2.5.5",
+    "packaging": "26.4",
+    "pillow": "13.0.0",
+    "regex": "2026.11.25",
+    "requests": "2.34.2",
+    "safetensors": "0.8.0",
+    "sentencepiece": "0.2.3",
+    "tokenizers": "0.23.3",
+    "tqdm": "4.70.1",
+    "transformers": "5.24.1",
+    "truststore": "0.10.5",
+    "typing_extensions": "4.16.0",
+    "urllib3": "2.8.0"
+  },
+  "tree_sha256": "6cbc78602615e2d10702a916c120a46c3603ba1082641ed0cd800cbd90e4d976",
+  "asset": {
+    "id": "embeddinggemma2",
+    "name": "embeddinggemma2-int8-arm64.tar.gz",
+    "version": "gemma2-int8-512-v1",
+    "source": {
+      "kind": "vendor-https",
+      "url": "https://github.com/alohapeople/zerospace.dot/releases/download/gemma2-int8-512-v1/embeddinggemma2-int8-arm64.tar.gz",
+      "allowed_redirect_hosts": [
+        "github.com",
+        "release-assets.githubusercontent.com"
+      ]
+    },
+    "size": 353342177,
+    "sha256": "e22b27c1171e2a90708a45ca554e4fd13931ec648a16e972ad6f56db7f597a2f",
+    "compression": "tar.gz",
+    "destination": "models/gemma2-int8-512-v1",
+    "architecture": "arm64",
+    "license": {
+      "spdx": "NOASSERTION",
+      "redistribution": "allowed",
+      "notice": true,
+      "source_offer": false
+    },
+    "executable": false,
+    "required": true
+  }
+}

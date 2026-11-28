@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>__MAIL_LABEL__</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__ROOT__/app/venv/bin/zerospace-automation-service</string>
+    <string>--config</string><string>__ROOT__/config/messaging.toml</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>__ROOT__/toolchain/ffmpeg/bin:__ROOT__/toolchain/python/bin:__ROOT__/toolchain/node/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>HOME</key><string>__HOME__</string>
+    <key>ZEROSPACE_ROOT</key><string>__ROOT__</string>
+    <key>LANG</key><string>en_US.UTF-8</string>
+    <key>LC_ALL</key><string>en_US.UTF-8</string>
+    <key>PYTHONUNBUFFERED</key><string>1</string>
+    <key>PYTHONNOUSERSITE</key><string>1</string>
+    <key>PYTHONDONTWRITEBYTECODE</key><string>1</string>
+    <key>PYTHONPATH</key><string></string>
+    <key>HF_HUB_OFFLINE</key><string>1</string>
+    <key>HF_HUB_DISABLE_TELEMETRY</key><string>1</string>
+    <key>TRANSFORMERS_OFFLINE</key><string>1</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>StandardOutPath</key><string>__ROOT__/logs/mail.stdout.log</string>
+  <key>StandardErrorPath</key><string>__ROOT__/logs/mail.stderr.log</string>
+</dict>
+</plist>

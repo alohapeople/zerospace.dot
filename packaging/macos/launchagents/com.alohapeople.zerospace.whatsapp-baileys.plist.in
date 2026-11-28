@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>__WHATSAPP_NODE_LABEL__</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__ROOT__/toolchain/node/bin/node</string>
+    <string>__ROOT__/app/whatsapp_baileys/index.js</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>__ROOT__/toolchain/ffmpeg/bin:__ROOT__/toolchain/python/bin:__ROOT__/toolchain/node/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>HOME</key><string>__HOME__</string>
+    <key>ZEROSPACE_ROOT</key><string>__ROOT__</string>
+    <key>LANG</key><string>en_US.UTF-8</string>
+    <key>LC_ALL</key><string>en_US.UTF-8</string>
+    <key>ZEROSPACE_WHATSAPP_RUNTIME_ROOT</key><string>__ROOT__/state/whatsapp</string>
+    <key>ZEROSPACE_MESSAGING_CONFIG_PATH</key><string>__ROOT__/config/messaging.toml</string>
+    <key>ZEROSPACE_WHATSAPP_PLUGIN_POLL_SECONDS</key><string>1.0</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>StandardOutPath</key><string>__ROOT__/logs/whatsapp-baileys.stdout.log</string>
+  <key>StandardErrorPath</key><string>__ROOT__/logs/whatsapp-baileys.stderr.log</string>
+</dict>
+</plist>

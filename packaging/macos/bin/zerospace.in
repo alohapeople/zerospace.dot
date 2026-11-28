@@ -1,0 +1,43 @@
+#!/bin/sh
+set -eu
+R=${ZEROSPACE_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)}
+# This external integration does not change the stable permissions host.
+if [ "${1:-}" = model-gateway ] || { [ "${1:-}" = doctor ] && { [ "${2:-}" = update ] || [ "${2:-}" = models ] || [ "${2:-}" = memory ]; }; }; then
+    exec "$R/toolchain/python/bin/python3.13" -B -I -s -E "$R/app/zerospace_installer.pyz" cli --root-internal "$R" "$@"
+fi
+# Conversation operations do not operate on installer state.
+if [ "${1:-}" = messaging ]; then
+    case "${2:-}" in
+        send|read|conversations|status)
+            shift
+            exec "$R/toolchain/python/bin/python3.13" -B -I -s -E "$R/app/zerospace_installer.pyz" chat "$R" "$@"
+            ;;
+    esac
+fi
+if [ "${1:-}" = permission ] && [ "${2:-}" = status ]; then
+    shift 2
+    exec "$R/toolchain/python/bin/python3.13" -B -I -s -E "$R/app/zerospace_installer.pyz" permission-status "$R" "$@"
+fi
+if [ -e "$R/state/installer/maintenance.json" ]; then
+    exec "$R/toolchain/python/bin/python3.13" -B -I -s -E "$R/app/zerospace_installer.pyz" maintenance-status "$R"
+fi
+case "${1:-}" in
+    status|check|update|uninstall|dot-link)
+        exec "$R/toolchain/python/bin/python3.13" -B -I -s -E "$R/app/zerospace_installer.pyz" cli --root-internal "$R" "$@"
+        ;;
+    doctor)
+        case "${2:-}" in
+            ""|--json)
+                exec "$R/toolchain/python/bin/python3.13" -B -I -s -E "$R/app/zerospace_installer.pyz" cli --root-internal "$R" "$@"
+                ;;
+        esac
+        ;;
+esac
+if [ "${1:-}" = credentials ]; then
+    exec "$R/toolchain/python/bin/python3.13" -B -I -s -E "$R/app/zerospace_installer.pyz" cli --root-internal "$R" "$@"
+fi
+if [ '__ZEROSPACE_LAUNCH_PROFILE__' = native_wrapper_v1 ]; then
+    # Remaining native commands use the signed host.
+    exec __NATIVE_EXECUTABLE__ --installed-cli -- "$@"
+fi
+exec "$R/toolchain/python/bin/python3.13" -B -I -s -E "$R/app/zerospace_installer.pyz" cli --root-internal "$R" "$@"

@@ -1,0 +1,283 @@
+{
+  "schema_version": 1,
+  "baseline_commit": "b5946bd712364be98baa04d13396a017225d43f6",
+  "legacy_release_id": "legacy-b5946bd71236",
+  "required_files": [
+    {
+      "path": "app/whatsapp_baileys/auth-state.js",
+      "size": 5321,
+      "sha256": "dad17be30d8a7bb4f54580e0204c486d989990c3335ee3e5288b8e10883f4701",
+      "mode": "0644"
+    },
+    {
+      "path": "app/whatsapp_baileys/index.js",
+      "size": 13902,
+      "sha256": "3921798f48032ebc1cc85e8ff064143033a875c857f8b7a39e115fa6e5aed0d1",
+      "mode": "0644"
+    },
+    {
+      "path": "app/whatsapp_baileys/lock-helper.js",
+      "size": 5238,
+      "sha256": "3592968c811e1371fc2546234080dace8a0b470fae6985f403c4a178b23f9f66",
+      "mode": "0644"
+    },
+    {
+      "path": "app/whatsapp_baileys/package-lock.json",
+      "size": 58042,
+      "sha256": "1a1858f9814d090f6c1f87c379cc2217c2ac44a96401e4aea2a9be3d079f37d3",
+      "mode": "0644"
+    },
+    {
+      "path": "app/whatsapp_baileys/package.json",
+      "size": 384,
+      "sha256": "25a8dbd46db37221fe83e999ac1ebf28788211e3942e87b356a94afa9c127675",
+      "mode": "0644"
+    },
+    {
+      "path": "app/whatsapp_baileys/plugin.js",
+      "size": 40085,
+      "sha256": "9bd8d2898876e13c36dc0cd6b342a0216c6d1370dfaa8253d4e13443c587b3a4",
+      "mode": "0644"
+    },
+    {
+      "path": "app/whatsapp_baileys/runtime.js",
+      "size": 17695,
+      "sha256": "78876b2a702cf8fa4978619664abd44947d40d8f22b67df273bab6aac9319701",
+      "mode": "0644"
+    },
+    {
+      "path": "app/pyproject.toml",
+      "size": 711,
+      "sha256": "5eeecb6f2da561d741790d6547b63bdbb0de456e004de0519dd998e7d8ea906d",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_asr/__init__.py",
+      "size": 274,
+      "sha256": "6cc5f417a1362be80698c6473ba1fc747f0192b52a0f2cd66b2841cb94bf6230",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_asr/audio_normalize.py",
+      "size": 2454,
+      "sha256": "0e908094d8f40f4da465e4d2e09f66182d21634730e4761a1bc8932e9bb6f748",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_asr/client.py",
+      "size": 298,
+      "sha256": "d63ef14b98d9b1b32bd9f283154575bfa86b56f6e584fd180b862f5684319565",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_asr/config.py",
+      "size": 878,
+      "sha256": "89f39762fbfb1662713c8283a569d313a49748a3719345d9154fab60ea1479d2",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_asr/contracts.py",
+      "size": 672,
+      "sha256": "4a5141a743f265573083a463d80b0190aa4153384133d412c36639178ac52dcf",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_asr/local_whisper.py",
+      "size": 1818,
+      "sha256": "f0cc894e3cb4f1b4c4bd5d26987d9a1253dde05e00d727e0e8f3e23571eb7140",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_asr/model_store.py",
+      "size": 1482,
+      "sha256": "1318835d4981716000acf42755e9f2fb20c27ff5e356bb47dedf4813b1cedc96",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_asr/service.py",
+      "size": 6707,
+      "sha256": "fff906f0d29df0b2cfa0b6d2366299df7c86f70dca79960a16d8b7b45908eb6a",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_codex/__init__.py",
+      "size": 70,
+      "sha256": "8de80b7e1df21a045108a8327a18cf41d655376b484d4194e7c2c6af88d32d52",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_codex/native_relay.py",
+      "size": 14069,
+      "sha256": "293aa784ff0388f24bde006a0462e7f7a7dd73913efeacef25619011bbd96390",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_connect/__init__.py",
+      "size": 131,
+      "sha256": "08ad525497c7ef4cc54986e493fea7b7526ad8886ab97e73e33ebde7e257187f",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_connect/__main__.py",
+      "size": 87,
+      "sha256": "a40fc9b1ebf5a6a157f98a205ace139a4d7787a7466c993bd451a6e5f9d67210",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_connect/attachments.py",
+      "size": 18721,
+      "sha256": "e52fe5ad5ac536b62a6d18268085a6c134d9436adcf7cb1cd23d08875a089d7f",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_connect/config.py",
+      "size": 8242,
+      "sha256": "1a60eec9a9d8e57cac8d94b9e0e5c8afe5a48f4b7b95266803d609bc1e6fcbca",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_connect/contracts.py",
+      "size": 15705,
+      "sha256": "b42bad28c4260930cd1fc28ef13b6f6d5977eee47986856b231275967a9ec34e",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_connect/core.py",
+      "size": 91167,
+      "sha256": "63e59eb83af076037b5943d37406d402a66965bc3af93dc6b171cb19f61e6da5",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_connect/inspector.py",
+      "size": 19916,
+      "sha256": "eec2dcf79ddc8b048cd39e63f7095e988117a7a509071d8390a225a92b52768b",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_connect/mcp_server.py",
+      "size": 11307,
+      "sha256": "5eb501d72c28835a3e82f52152b034ece2ffee4c1f199fe85ab8c9c71075f4e5",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_connect/relay_client.py",
+      "size": 5723,
+      "sha256": "bccd9d5eac707d12148792a6a6bf02b5eeeee1a9ef3499e8e910d1555bd39d42",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_connect/store.py",
+      "size": 34286,
+      "sha256": "d05a9ccef41701c39d6255d2ed99a8cc51fbb3d36308eeb0580fc0614f7f5c22",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_messaging/__init__.py",
+      "size": 61,
+      "sha256": "bcc7c09db5438378da9843817115694c45d25c2d2fc39438f3558a7007182b91",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_messaging/channel_config.py",
+      "size": 17466,
+      "sha256": "5577b2186490cd614cd77f3176931abdc9dfabf50d38a07d301af0da24fb39c8",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_messaging/codex_reader.py",
+      "size": 26273,
+      "sha256": "40f8905c1dc1db2d3272e5e1c6985723b666dc5fa660c0f56be8c62ab11efe51",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_messaging/connector_contracts.py",
+      "size": 763,
+      "sha256": "b010415da3d0984fa8511c87a4363313726de600d8eab355b3c86bf9db539c77",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_messaging/dispatch_slot.py",
+      "size": 5169,
+      "sha256": "b22d00e40d9c36079318a81be03b1c7d6bf99b76ba2050b49f899acacab33bdb",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_messaging/echo_policy.py",
+      "size": 4484,
+      "sha256": "dd1eedb607d1abd2ded5a20aa46a7e3fe8d1528dcd0574ff8728892fa87a439f",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_messaging/echo_runtime.py",
+      "size": 8498,
+      "sha256": "4675a1d3f7e8fb00400775c16ada77cb189c4226f356c3d146d3aea089d9dd9e",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_messaging/imessage_channel.py",
+      "size": 24458,
+      "sha256": "0adad40a20508b699af9482e1172713fd1354d3c9ac2e55c363e7e3b9513b24a",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_messaging/imessage_format.py",
+      "size": 1607,
+      "sha256": "103c41f0954fc815e851566641388df5409b5f968cecc2cc1431216e1b4351cb",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_messaging/imessage_receiver.py",
+      "size": 50723,
+      "sha256": "f29ff4a39e39a43e7d1e7dcd0f12920752f6cb62978e57178ec499bf70e553e6",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_messaging/imessage_sender.py",
+      "size": 26880,
+      "sha256": "0ef880436de945fe6c675ec9f7cf4be117054b9baf1e5d53e2f8a5a0474c4f23",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_messaging/imessage_service.py",
+      "size": 30457,
+      "sha256": "dfbf8e210cb8731f4b9924fae4f4edda8ee11d2cff90705c18c752e867bdb3bd",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_messaging/response_format.py",
+      "size": 2030,
+      "sha256": "5c725d961cd62a6fbbfae908b5d1e1ac07b0b5a6231c975880f989492484c4fa",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_messaging/simulate_imessage_inbound.py",
+      "size": 3326,
+      "sha256": "56043e5b9dffb23e1b68d1fb3dad20716b2c7e00e155a641313e341b2b72ae5f",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_messaging/sqlite_runtime.py",
+      "size": 2283,
+      "sha256": "49e9ebfb5e9a7e85230838380abb898c6f8249af1bacfc7d42ac2558db618fc6",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_messaging/whatsapp_channel.py",
+      "size": 36511,
+      "sha256": "168d0adb5f73001373d45950e9085ef5837b5e6099b0f95e0588a7c9817b675d",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_messaging/whatsapp_receiver.py",
+      "size": 17295,
+      "sha256": "aecb0d6c2754abcea17381b753f7139e8d99f82359ec6db16fff6159d5488612",
+      "mode": "0644"
+    },
+    {
+      "path": "app/src/zerospace_messaging/whatsapp_service.py",
+      "size": 26207,
+      "sha256": "4a30611fabf1611fabc269aa238ab2bd84b3df293493bc68751e619eaa09ddf4",
+      "mode": "0644"
+    }
+  ]
+}

@@ -1,0 +1,361 @@
+"""Durable product recovery using the frozen native product-journal contract."""
+from __future__ import annotations
+
+import copy
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+from datetime import datetime, timezone
+
+from .errors import fail
+from .metadata import atomic_write_json, sha256_file, tree_digest
+
+STATE = "state/installer/update-state.json"
+
+
+def _private(root, path):
+    from .app_host import lifetime_module
+    if any(p.is_symlink() for p in (path, *path.parents)):
+        fail("path_invalid", component="update-state", phase="recovery")
+    return lifetime_module()._private_json(path, limit=512*1024 if path == root/STATE else 65536)
+
+
+def load(root):
+    path = root / STATE
+    state = _private(root, path) if path.exists() else {}
+    if not isinstance(state, dict) or state.get('v', 1) != 1:
+        fail('NATIVE_OWNER_UNCERTAIN', component='update-state', phase='schema')
+    if state.get('obligation', 'none') not in {'none', 'resume_a', 'restore_precommit', 'begin_b', 'resume_b', 'verify_services', 'finalize'}:
+        fail('NATIVE_OWNER_UNCERTAIN', component='update-state', phase='obligation')
+    return state
+
+
+def save(root, state):
+    from .transaction import _fsync_dir
+    path = root / STATE
+    if any(p.is_symlink() for p in (path, *path.parents)):
+        fail("path_invalid", component="update-state", phase="recovery")
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    state.update(v=1, updated_at=datetime.now(timezone.utc).isoformat())
+    atomic_write_json(path, state)
+    _fsync_dir(path.parent)
+
+
+def _slot(root, transaction):
+    if not isinstance(transaction, str) or not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z-[0-9]+-[0-9a-f]{16}", transaction):
+        fail("restore_failed", component="retained", phase="identity")
+    return root / "state/installer/retained" / transaction
+
+
+def _clone(source, destination):
+    """APFS copy-on-write staging keeps the retained input independent."""
+    if destination.exists() or destination.is_symlink():
+        fail("restore_failed", component="retained", phase="clone", detail="destination_exists")
+    destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    subprocess.run(["/bin/cp", "-cRp", str(source), str(destination)], check=True,
+                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=120)
+
+
+def _digest(path):
+    return tree_digest(path) if path.is_dir() and not path.is_symlink() else sha256_file(path)
+
+
+def retain_previous(transaction):
+    """Rename verified old trees once; replay tolerates any completed rename."""
+    from .transaction import _fsync_dir, current_lock
+    root = transaction.root
+    if current_lock(root.parent, mode="EX") is None:
+        fail("NATIVE_OWNER_UNCERTAIN", component="retained", phase="lock")
+    state = load(root)
+    if state.get("b") == transaction.transaction_id:
+        return None  # The rejected candidate never becomes the rollback target.
+    previous = transaction.payload["previous_pair"]
+    folder = _slot(root, transaction.transaction_id)
+    if any(p.is_symlink() for p in (folder, *folder.parents)):
+        fail("path_invalid", component="retained", phase="prepare")
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    rows = [(transaction._backup(n), folder / n, previous["installed_components"][n]["sha256"])
+            for n in ("app", "bin", "toolchain")]
+    old_metadata = root.parent / f".installed-release.previous.{transaction.transaction_id}"
+    rows.append((old_metadata, folder / "metadata.json", None))
+    model = root / f"models/.model.previous.{transaction.transaction_id}"
+    if model.exists() or (folder/'model').exists():
+        rows.append((model, folder/'model', None))
+    external = []
+    for i, row in enumerate(transaction.payload["external_files"]):
+        if row["old_present"]:
+            rows.append((Path(row["backup"]), folder / f"external-{i}", None))
+        external.append({"destination": row["destination"], "name": f"external-{i}" if row["old_present"] else None})
+    for source, destination, expected in rows:
+        if source.exists() or source.is_symlink():
+            if destination.exists() or destination.is_symlink():
+                fail("restore_failed", component="retained", phase="rename", detail="ambiguous_backup")
+            if expected and _digest(source) != expected:
+                fail("restore_failed", component=source.name, phase="retention_integrity")
+            os.replace(source, destination)
+            _fsync_dir(source.parent)
+            _fsync_dir(folder)
+        if not destination.exists() or expected and _digest(destination) != expected:
+            fail("restore_failed", component=destination.name, phase="retention_integrity")
+    inventory = {p.name: _digest(p) for _, p, _ in rows}
+    descriptor = {"v": 1, "transaction": transaction.transaction_id, "pair": previous,
+                  "external": external, "inventory": inventory,
+                  "managed_labels": transaction.payload["managed_labels"],
+                  "target_labels": transaction.payload["target_running_labels"]}
+    path = folder / "retained.json"
+    if path.exists() and _private(root, path) != descriptor:
+        fail("restore_failed", component="retained", phase="inventory")
+    atomic_write_json(path, descriptor)
+    _fsync_dir(folder)
+    prior = state.get("retained")
+    if prior and prior['transaction'] != transaction.transaction_id:
+        obsolete = state.setdefault('obsolete_retained', [])
+        if prior not in obsolete:
+            obsolete.append(prior)
+    state.update(v=1, retained={"transaction": transaction.transaction_id,
+                               "inventory_sha256": sha256_file(path)})
+    save(root, state)
+    return folder
+
+
+def retained(root, state=None):
+    state = load(root) if state is None else state
+    ref = state.get("retained")
+    if not isinstance(ref, dict) or set(ref) != {"transaction", "inventory_sha256"}:
+        fail("restore_failed", component="retained", phase="lookup", detail="retained_missing")
+    folder = _slot(root, ref["transaction"])
+    descriptor = _private(root, folder / "retained.json")
+    if (sha256_file(folder / "retained.json") != ref["inventory_sha256"]
+            or descriptor.get("transaction") != ref["transaction"]):
+        fail("restore_failed", component="retained", phase="inventory")
+    for name, digest in descriptor["inventory"].items():
+        if name not in {"app", "bin", "toolchain", "model", "metadata.json"} and not re.fullmatch(r"external-[0-9]+", name):
+            fail("restore_failed", component="retained", phase="path")
+        if _digest(folder / name) != digest:
+            fail("restore_failed", component=name, phase="retention_integrity")
+    return folder, descriptor
+
+
+def prune(root):
+    """Retire only a recorded superseded slot after a durable terminal outcome."""
+    from .transaction import _fsync_dir
+    state = load(root)
+    if state.get('obligation', 'none') != 'none':
+        return
+    for prior in list(state.get('obsolete_retained', [])):
+        if prior == state.get('retained'):
+            fail('RESIDUE_CONFLICT', component='retained', phase='prune')
+        path = _slot(root, prior['transaction'])
+        retiring = path.with_name('.retiring-'+path.name)
+        from .skills import safe_path
+        safe_path(path)
+        safe_path(retiring)
+        intent = state.get('retiring_retained')
+        if intent is None and path.exists():
+            retained(root, {'retained': prior})
+            info = path.stat()
+            intent = {'reference': prior, 'device': info.st_dev, 'inode': info.st_ino}
+            state['retiring_retained'] = intent
+            save(root, state)
+        if intent is not None:
+            if intent['reference'] != prior or (path.exists() and retiring.exists()):
+                fail('RESIDUE_CONFLICT', component='retained', phase='prune')
+            remaining = path if path.exists() else retiring
+            if remaining.exists():
+                info = remaining.stat()
+                if (info.st_dev, info.st_ino) != (intent['device'], intent['inode']):
+                    fail('RESIDUE_CONFLICT', component='retained', phase='prune')
+                if remaining == path:
+                    os.replace(path, retiring)
+                    _fsync_dir(path.parent)
+                # The saved root identity permits finishing a partial deletion.
+                shutil.rmtree(retiring)
+                _fsync_dir(path.parent)
+        elif retiring.exists():
+            fail('RESIDUE_CONFLICT', component='retained', phase='prune')
+        state.pop('retiring_retained', None)
+        state['obsolete_retained'].remove(prior)
+        save(root, state)
+
+
+def _archive(transaction, folder):
+    from .transaction import _fsync_dir
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    archived = folder / transaction.journal.name
+    data = transaction.journal.read_bytes()
+    if archived.exists():
+        if archived.read_bytes() != data:
+            fail("restore_failed", component="incident", phase="archive")
+    else:
+        with archived.open("xb") as stream:
+            os.chmod(archived, 0o600)
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        _fsync_dir(folder)
+
+
+def _unloaded(root, labels, list_present):
+    from .app_host import job_role, process_gone, service_records
+    if set(list_present(10)).intersection(labels):
+        fail("restore_failed", component="launchagents", phase="unload")
+    roles = {job_role(label) for label in labels}
+    for record in service_records(root, None):
+        if record["role"] in roles | {"channel_control"}:
+            for key in ("host_identity", "child_identity"):
+                if record.get(key) and not process_gone(record[key]):
+                    fail("NATIVE_OWNER_UNCERTAIN", component="launchagents", phase="unload")
+
+
+def compensate(transaction, *, error, list_running, list_present, stop_label, start_label):
+    """Close A before starting the forward restoration B, always under L EX."""
+    from .app_host import retire_start_permit, verify_installed_pair
+    from .cli import _transaction_id
+    from .transaction import _fsync_dir, current_lock
+
+    root = transaction.root
+    if current_lock(root.parent, mode="EX") is None:
+        fail("NATIVE_OWNER_UNCERTAIN", component="compensation", phase="lock")
+    state = load(root)
+    if state.get("b") == transaction.transaction_id:
+        state.update(obligation="resume_b", secondary={"code": getattr(error, "code", "activation_failed")})
+        save(root, state)
+        raise error
+    verify_installed_pair(root, transaction.payload["target_pair"])
+    state.update(v=1, attempt=os.environ.get("ZEROSPACE_UPDATE_ATTEMPT", transaction.transaction_id),
+                 a=transaction.transaction_id, b=(state.get("b") or _transaction_id()) if state.get("a") == transaction.transaction_id else _transaction_id(),
+                 phase="compensating", obligation="begin_b",
+                 primary=state.get("primary") or {"code": getattr(error, "code", "activation_failed"),
+                          "component": getattr(error, "component", "activation"),
+                          "phase": getattr(error, "phase", "activation")},
+                 from_pair=transaction.payload["previous_pair"], to_pair=transaction.payload["target_pair"])
+    save(root, state)
+    if transaction.fault:
+        transaction.fault("B_OBLIGATION_DURABLE")
+    transaction._gateway_maintenance("pause")
+    transaction._stop_native(list_present=list_present, stop_label=stop_label)
+    _unloaded(root, transaction.payload["managed_labels"], list_present)
+    from .service_update import release
+    release(root, transaction.transaction_id)
+    retain_previous(transaction)
+    state = load(root)
+    state["unloaded_labels"] = transaction.payload["managed_labels"]
+    save(root, state)
+    if transaction.fault:
+        transaction.fault("A_UNLOADED")
+    incident = root / "state/installer/incidents" / transaction.transaction_id
+    _archive(transaction, incident)
+    if transaction.fault:
+        transaction.fault("A_ARCHIVE_DURABLE")
+    retire_start_permit(root, transaction.payload["operation_id"])
+    transaction.journal.unlink()
+    _fsync_dir(root.parent)
+    if transaction.fault:
+        transaction.fault("A_ARCHIVED_BEFORE_B")
+    restore_retained(root, list_running=list_running, list_present=list_present,
+                     stop_label=stop_label, start_label=start_label, fault=transaction.fault)
+    # A's retained data has been moved out of all transient backup paths.
+    transaction._cleanup(record=False)
+
+
+def restore_retained(root, *, list_running, list_present, stop_label, start_label, fault=None):
+    from .app_host import installed_pair, verify_installed_pair
+    from .cli import _transaction_id
+    from .transaction import Transaction, current_lock, pending_journals
+
+    if current_lock(root.parent, mode="EX") is None or pending_journals(root):
+        fail("NATIVE_RECOVERY_REQUIRED", component="compensation", phase="prepare")
+    state = load(root)
+    folder, descriptor = retained(root, state)
+    active = installed_pair(root)
+    if active["release_id"] == descriptor["pair"]["release_id"] and active["manifest_sha256"] == descriptor["pair"]["manifest_sha256"]:
+        state.update(obligation="none", phase="closed",
+                     result="restored" if state.get("obligation") in {"begin_b", "resume_b"} else state.get("result") or "noop")
+        save(root, state)
+        if state.get('a') and state.get('result') == 'restored':
+            from .logging import finish_interrupted_restore
+            finish_interrupted_restore(root, state['a'], 'restored')
+        return
+    tx = state.get("b") if state.get("obligation") in {"begin_b", "resume_b"} else _transaction_id()
+    _slot(root, tx)  # Validate before forming staging paths.
+    state.update(b=tx, phase="compensating", obligation="begin_b")
+    save(root, state)
+    # A's labels were unloaded before its journal was removed. Recheck after a
+    # crash; never trust a saved assertion about a live launchd domain.
+    if state.get("a"):
+        for label in set(list_present(10)).intersection(descriptor["managed_labels"]):
+            stop_label(label)
+        _unloaded(root, descriptor["managed_labels"], list_present)
+    pause = root / "state/model-gateway/paused-for-update.json"
+    if pause.exists():
+        marker = _private(root, pause)
+        if marker.get("transaction_id") not in {state.get("a"), tx}:
+            fail("NATIVE_OWNER_UNCERTAIN", component="model-gateway", phase="compensation")
+        from .transaction import gateway_maintenance
+        gateway_maintenance(root, "pause", marker["transaction_id"])
+        atomic_write_json(pause, {**marker, "transaction_id": tx})
+    stage = root.parent / f".ZeroSpace.staging.{tx}"
+    if stage.exists():
+        # No journal exists, so this directory only contains interrupted staging.
+        if stage.is_symlink():
+            fail("path_invalid", component="compensation", phase="stage")
+        shutil.rmtree(stage)
+    stage.mkdir(mode=0o700)
+    for name in ("app", "bin", "toolchain"):
+        _clone(folder / name, stage / f"{name}.new")
+    if 'model' in descriptor['inventory']:
+        _clone(folder/'model', stage/'model.new')
+    metadata = copy.deepcopy(_private(root, folder / "metadata.json"))
+    metadata["transaction_id"] = tx
+    pairs = []
+    for i, row in enumerate(descriptor["external"]):
+        destination = Path(row["destination"])
+        source = stage / f"external-{i}" if row["name"] else None
+        if source is not None:
+            _clone(folder / row["name"], source)
+        if destination == root / "config/native-app.json":
+            receipt = _private(root, source)
+            receipt["transaction_id"] = tx
+            atomic_write_json(source, receipt)
+        pairs.append((source, destination))
+    from .logging import EventLogger
+    logger = EventLogger(root, tx)
+    logger.attempt = state.get('attempt', tx)
+    transaction = Transaction(root, tx, metadata["release_id"], operation="product",
+                              target_manifest_sha256=metadata["manifest_sha256"], temporary_paths=[stage], fault=fault, logger=logger)
+    # Transaction.commit revalidates destination paths against the native schema.
+    state.update(obligation="resume_b")
+    save(root, state)
+    if fault:
+        fault("B_STAGED")
+    try:
+        transaction.commit(stage, metadata, managed_labels=descriptor["managed_labels"],
+                           target_labels=descriptor["target_labels"], list_running=list_running,
+                           list_present=list_present, stop_label=stop_label, start_label=start_label,
+                           finalize_app=lambda: None, activation_preflight=lambda: None,
+                           restored_preflight=lambda: None, verify_integrity=lambda: installed_pair(root, metadata=metadata),
+                           verify=lambda: verify_installed_pair(root, installed_pair(root)),
+                           external_files=pairs)
+    except BaseException as exc:
+        state = load(root)
+        state.update(secondary={"code": getattr(exc, "code", "resume_failed")}, obligation="resume_b")
+        save(root, state)
+        raise
+    state = load(root)
+    state.update(obligation="none", phase="closed", result="restored", outcome="restored",
+                 reason="activation_failed", next_action=None)
+    save(root, state)
+    if state.get('a'):
+        from .logging import finish_interrupted_restore
+        finish_interrupted_restore(root, state['a'], 'restored')
+    prune(root)
+
+
+def resume_gap(root, **services):
+    state = load(root)
+    if state.get("obligation") in {"begin_b", "resume_b"}:
+        from .transaction import pending_journals
+        if not pending_journals(root):
+            restore_retained(root, **services)

@@ -1,0 +1,54 @@
+# Installed configuration. Channel bindings are populated during onboarding.
+# Both channels stay disabled until every owner/self-chat binding is verified.
+# Python reads this TOML with stdlib tomllib; Node reads it with smol-toml@1.9.0.
+
+[messaging]
+shared_runtime_root = "@ROOT@/state/shared"
+relay_socket_path = "@ROOT@/native-relay.sock"
+relay_timeout_seconds = 40
+relay_max_response_bytes = 1048576
+# Channels resolve the verified running Codex App for task-v1.codex_home automatically.
+app_server_timeout_seconds = 20
+app_server_page_size = 100
+app_server_max_pages = 100
+correlation_deadline_seconds = 900
+thread_id = ""
+visible_prefix = "ZeroSpace: "
+
+[channels.imessage]
+enabled = false
+runtime_root = "@ROOT@/state/imessage"
+# Optional. Defaults to ~/Documents/VoiceClaw/_Mailbox for Inbox and Outbox.
+mailbox_root = "@ROOT@/_Mailbox"
+account_id = ""
+conversation_id = ""
+recipient_id = ""
+service_id = ""
+
+[channels.imessage.source]
+chat_db_path = "@MESSAGES_DB@"
+db_source_key = "messages"
+
+[channels.imessage.identity]
+# Read the enabled phone/email identities from Messages when activating.
+# The default recipient/chat above does not restrict incoming self aliases.
+source = "messages"
+self_aliases = []
+
+[channels.imessage.accept_policy]
+allowed_origins = []
+allowed_destinations = []
+
+[channels.whatsapp]
+enabled = false
+runtime_root = "@ROOT@/state/whatsapp"
+# Optional; finals attach Outbox files without application count/size caps.
+mailbox_root = "@ROOT@/_Mailbox"
+account_id = ""
+conversation_id = ""
+recipient_id = ""
+verified_self_lid = ""
+
+[channels.whatsapp.accept_policy]
+allowed_origins = []
+allowed_destinations = []

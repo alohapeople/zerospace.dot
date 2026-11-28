@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.alohapeople.zerospace</string>
+<key>CFBundleExecutable</key><string>ZeroSpace</string>
+<key>CFBundleName</key><string>ZeroSpace</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSUIElement</key><true/>
+<key>CFBundleVersion</key><string>1.0.3</string>
+<key>CFBundleShortVersionString</key><string>1.0.3</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSAppleEventsUsageDescription</key><string>ZeroSpace controls the apps you enable to carry out actions you request.</string>
+<key>NSCalendarsFullAccessUsageDescription</key><string>ZeroSpace accesses the calendars you select to read and manage events you authorize.</string>
+<key>NSContactsUsageDescription</key><string>ZeroSpace accesses your contacts to find people and manage contact details when you ask.</string>
+<key>NSRemindersFullAccessUsageDescription</key><string>ZeroSpace accesses your reminders to read and manage tasks when you ask.</string>
+</dict></plist>

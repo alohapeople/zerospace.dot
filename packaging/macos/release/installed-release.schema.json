@@ -1,0 +1,461 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "transaction_id",
+    "zerospace_version",
+    "release_id",
+    "manifest_schema",
+    "manifest_sha256",
+    "source_commit",
+    "bootstrap_version",
+    "installer_version",
+    "toolchain",
+    "runtime",
+    "model",
+    "source",
+    "release_assets",
+    "installed_components",
+    "installed_at"
+  ],
+  "allOf": [
+    {
+      "oneOf": [
+        {
+          "not": {
+            "anyOf": [
+              {"required": ["skill"]},
+              {"required": ["messaging_skill"]},
+              {"required": ["channel_skill"]},
+              {"required": ["planner_skill"]}
+            ]
+          }
+        },
+        {
+          "required": ["skill"],
+          "properties": {"skill": {"$ref": "#/$defs/legacyTaskSkill"}},
+          "not": {"anyOf": [{"required": ["messaging_skill"]}, {"required": ["channel_skill"]}, {"required": ["planner_skill"]}]}
+        },
+        {
+          "required": ["skill", "messaging_skill"],
+          "properties": {
+            "skill": {"$ref": "#/$defs/taskSkill"},
+            "messaging_skill": {"$ref": "#/$defs/messagingSkill"}
+          },
+          "not": {"anyOf": [{"required": ["channel_skill"]}, {"required": ["planner_skill"]}]}
+        },
+        {
+          "required": ["skill", "messaging_skill", "channel_skill"],
+          "properties": {
+            "skill": {"$ref": "#/$defs/taskSkill"},
+            "messaging_skill": {"$ref": "#/$defs/messagingSkill"},
+            "channel_skill": {"$ref": "#/$defs/channelSkill"}
+          },
+          "not": {"required": ["planner_skill"]}
+        },
+        {
+          "required": ["skill", "messaging_skill", "channel_skill", "planner_skill"],
+          "properties": {
+            "skill": {"$ref": "#/$defs/taskSkill"},
+            "messaging_skill": {"$ref": "#/$defs/messagingSkill"},
+            "channel_skill": {"$ref": "#/$defs/channelSkill"},
+            "planner_skill": {"$ref": "#/$defs/plannerSkill"}
+          }
+        }
+      ]
+    }
+  ],
+  "dependentRequired": {
+    "automation_skill": ["skill", "messaging_skill", "channel_skill", "planner_skill"],
+    "mail_skill": ["skill", "messaging_skill", "channel_skill", "planner_skill", "automation_skill"]
+  },
+  "properties": {
+    "automation_skill": {"$ref": "#/$defs/automationSkill"},
+    "mail_skill": {"$ref": "#/$defs/mailSkill"},
+    "skill": {
+      "oneOf": [
+        {"$ref": "#/$defs/taskSkill"},
+        {"$ref": "#/$defs/legacyTaskSkill"}
+      ]
+    },
+    "messaging_skill": {
+      "$ref": "#/$defs/messagingSkill"
+    },
+    "channel_skill": {
+      "$ref": "#/$defs/channelSkill"
+    },
+    "planner_skill": {
+      "$ref": "#/$defs/plannerSkill"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "transaction_id": {
+      "type": "string",
+      "pattern": "^[0-9]{8}T[0-9]{6}Z-[0-9]+-[0-9a-f]{16}$"
+    },
+    "zerospace_version": {
+      "$ref": "#/$defs/semver"
+    },
+    "release_id": {
+      "type": "string",
+      "pattern": "^zerospace-[0-9A-Za-z.+-]+-darwin-arm64\\.[0-9]+\\+[0-9a-f]{12}$"
+    },
+    "manifest_schema": {
+      "const": 1
+    },
+    "manifest_sha256": {
+      "$ref": "#/$defs/sha"
+    },
+    "source_commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "bootstrap_version": {
+      "$ref": "#/$defs/semver"
+    },
+    "installer_version": {
+      "$ref": "#/$defs/semver"
+    },
+    "toolchain": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "python",
+        "node",
+        "npm",
+        "ffmpeg"
+      ],
+      "properties": {
+        "python": {
+          "type": "string"
+        },
+        "node": {
+          "type": "string"
+        },
+        "npm": {
+          "type": "string"
+        },
+        "ffmpeg": {
+          "type": "string"
+        }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mlx",
+        "mlx_whisper",
+        "baileys"
+      ],
+      "properties": {
+        "mlx": {
+          "type": "string"
+        },
+        "mlx_whisper": {
+          "type": "string"
+        },
+        "baileys": {
+          "type": "string"
+        }
+      }
+    },
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "revision",
+        "path",
+        "files"
+      ],
+      "properties": {
+        "repository": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "path": {
+          "const": "models/mlx-community--whisper-large-v3-turbo"
+        },
+        "files": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "$ref": "#/$defs/fileHash"
+          }
+        }
+      }
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "transport",
+        "base"
+      ],
+      "properties": {
+        "transport": {
+          "enum": [
+            "local-directory",
+            "github-release-https"
+          ]
+        },
+        "base": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "release_assets": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "version",
+          "source_kind",
+          "size",
+          "sha256"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "source_kind": {
+            "enum": [
+              "release-relative",
+              "vendor-https"
+            ]
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "sha256": {
+            "$ref": "#/$defs/sha"
+          }
+        }
+      }
+    },
+    "installed_components": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "app",
+        "bin",
+        "toolchain",
+        "critical_files"
+      ],
+      "properties": {
+        "app": {
+          "$ref": "#/$defs/tree"
+        },
+        "bin": {
+          "$ref": "#/$defs/tree"
+        },
+        "toolchain": {
+          "$ref": "#/$defs/tree"
+        },
+        "critical_files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fileHash"
+          }
+        }
+      }
+    },
+    "installed_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "$defs": {
+    "taskSkill": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["destination", "files"],
+      "properties": {
+        "destination": {"type": "string", "pattern": "^/.*/skills/zerospace-task$"},
+        "files": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["SKILL.md", "agents/openai.yaml", "scripts/zerospace-task"],
+          "properties": {
+            "SKILL.md": {"$ref": "#/$defs/sha"},
+            "agents/openai.yaml": {"$ref": "#/$defs/sha"},
+            "references/execution.md": {"$ref": "#/$defs/sha"},
+            "scripts/zerospace-task": {"$ref": "#/$defs/sha"}
+          }
+        }
+      }
+    },
+    "legacyTaskSkill": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["destination", "files"],
+      "properties": {
+        "destination": {"type": "string", "pattern": "^/.*/skills/zerospace-task$"},
+        "files": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["SKILL.md", "agents/openai.yaml", "references/native-handoff.md"],
+          "properties": {
+            "SKILL.md": {"$ref": "#/$defs/sha"},
+            "agents/openai.yaml": {"$ref": "#/$defs/sha"},
+            "references/native-handoff.md": {"$ref": "#/$defs/sha"}
+          }
+        }
+      }
+    },
+    "messagingSkill": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["destination", "files"],
+      "properties": {
+        "destination": {"type": "string", "pattern": "^/.*/skills/zerospace-messaging$"},
+        "files": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["SKILL.md", "agents/openai.yaml"],
+          "properties": {
+            "SKILL.md": {"$ref": "#/$defs/sha"},
+            "agents/openai.yaml": {"$ref": "#/$defs/sha"}
+          }
+        }
+      }
+    },
+    "channelSkill": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["destination", "files"],
+      "properties": {
+        "destination": {"type": "string", "pattern": "^/.*/skills/zerospace-channel$"},
+        "files": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["SKILL.md", "agents/openai.yaml", "scripts/zerospace-channel"],
+          "properties": {
+            "SKILL.md": {"$ref": "#/$defs/sha"},
+            "agents/openai.yaml": {"$ref": "#/$defs/sha"},
+            "scripts/zerospace-channel": {"$ref": "#/$defs/sha"}
+          }
+        }
+      }
+    },
+    "plannerSkill": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["destination", "files"],
+      "properties": {
+        "destination": {"type": "string", "pattern": "^/.*/skills/zerospace-planner$"},
+        "files": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["SKILL.md", "agents/openai.yaml"],
+          "properties": {
+            "SKILL.md": {"$ref": "#/$defs/sha"},
+            "agents/openai.yaml": {"$ref": "#/$defs/sha"}
+          }
+        }
+      }
+    },
+    "mailSkill": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["destination", "files"],
+      "properties": {
+        "destination": {"type": "string", "pattern": "^/.*/skills/zerospace-mail$"},
+        "files": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["SKILL.md", "agents/openai.yaml", "references/notifications.md", "references/setup.md", "scripts/zerospace-mail"],
+          "properties": {
+            "SKILL.md": {"$ref": "#/$defs/sha"},
+            "agents/openai.yaml": {"$ref": "#/$defs/sha"},
+            "references/notifications.md": {"$ref": "#/$defs/sha"},
+            "references/setup.md": {"$ref": "#/$defs/sha"},
+            "scripts/zerospace-mail": {"$ref": "#/$defs/sha"}
+          }
+        }
+      }
+    },
+    "automationSkill": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["destination", "files"],
+      "properties": {
+        "destination": {"type": "string", "pattern": "^/.*/skills/zerospace-automation$"},
+        "files": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["SKILL.md", "agents/openai.yaml"],
+          "properties": {
+            "SKILL.md": {"$ref": "#/$defs/sha"},
+            "agents/openai.yaml": {"$ref": "#/$defs/sha"}
+          }
+        }
+      }
+    },
+    "semver": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?$"
+    },
+    "sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "tree": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha"
+        }
+      }
+    },
+    "fileHash": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "size",
+        "sha256",
+        "mode"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha"
+        },
+        "mode": {
+          "type": "string",
+          "pattern": "^0[0-7]{3}$"
+        }
+      }
+    }
+  }
+}

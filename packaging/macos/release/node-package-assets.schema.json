@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "package_lock_sha256", "npm_version", "packages"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "package_lock_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "npm_version": {"const": "11.19.0"},
+    "packages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["lock_path", "name", "version", "resolved", "filename", "size", "sha256", "integrity", "license", "architecture", "optional"],
+        "properties": {
+          "lock_path": {"type": "string"},
+          "name": {"type": "string"},
+          "version": {"type": "string"},
+          "resolved": {"type": "string", "pattern": "^https://registry\\.npmjs\\.org/"},
+          "filename": {"type": "string", "minLength": 1},
+          "integrity": {"type": "string", "pattern": "^sha512-"},
+          "size": {"type": "integer", "minimum": 1},
+          "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "license": {"type": "string", "minLength": 1},
+          "architecture": {"type": "string", "minLength": 1},
+          "optional": {"type": "boolean"}
+        }
+      }
+    }
+  }
+}

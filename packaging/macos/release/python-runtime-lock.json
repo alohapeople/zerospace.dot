@@ -1,0 +1,510 @@
+{
+  "lock_version": 1,
+  "python_version": "3.13.15",
+  "target": "cp313-cp313-macosx_14_0_arm64",
+  "authority": "002_technical_plan.md#13-revision-2",
+  "packages": [
+    {
+      "name": "anyio",
+      "version": "4.15.1",
+      "filename": "anyio-4.15.1-py3-none-any.whl",
+      "platform_tag": "py3-none-any",
+      "url": "https://files.pythonhosted.org/packages/12/b8/4bd346e22b28902df4d651910f5242c28d84e4a5c2435ca5c3f797ed7e2e/anyio-4.15.1-py3-none-any.whl",
+      "size": 132079,
+      "sha256": "6152fdbbf9a77fdec97731721bebf7c4c44f7c29b424b0065826173efc7ed101",
+      "parents": [
+        "httpx"
+      ],
+      "scope": "runtime",
+      "license": "MIT"
+    },
+    {
+      "name": "certifi",
+      "version": "2026.7.22",
+      "filename": "certifi-2026.7.22-py3-none-any.whl",
+      "platform_tag": "py3-none-any",
+      "url": "https://files.pythonhosted.org/packages/0b/a7/71ac2cff56fec219ed242bb11b8efb69fcc4bec75db06fb7bfe35de520e6/certifi-2026.7.22-py3-none-any.whl",
+      "size": 136983,
+      "sha256": "62f22742b58a1a33014a2b6b706588a8d7e2a88ae7bd1a6ebe8c992928483775",
+      "parents": [
+        "httpcore",
+        "httpx",
+        "requests"
+      ],
+      "scope": "runtime",
+      "license": "MPL-2.0"
+    },
+    {
+      "name": "charset-normalizer",
+      "version": "3.5.1",
+      "filename": "charset_normalizer-3.5.1-cp313-cp313-macosx_10_13_universal2.whl",
+      "platform_tag": "cp313-cp313-macosx_10_13_universal2",
+      "url": "https://files.pythonhosted.org/packages/a4/a0/562247944386f7d4ef94467e84876600cc1e0f1b93239aaa9213d2bc3cbd/charset_normalizer-3.5.1-cp313-cp313-macosx_10_13_universal2.whl",
+      "size": 340473,
+      "sha256": "e90251c0c7bdd54a100a0dce3c07b7e637278c93af29dbf78ebb89a58c4bac7d",
+      "parents": [
+        "requests"
+      ],
+      "scope": "runtime",
+      "license": "MIT"
+    },
+    {
+      "name": "click",
+      "version": "8.5.0",
+      "filename": "click-8.5.0-py3-none-any.whl",
+      "platform_tag": "py3-none-any",
+      "url": "https://files.pythonhosted.org/packages/58/50/6c0d534c5f134586a8e1ba4e330569e32f057e33372ae556463212fb4cd3/click-8.5.0-py3-none-any.whl",
+      "size": 125251,
+      "sha256": "255bc9599cf7748b4b1a446ccc735421bd08a2ae529a8b88597d3de5664ee360",
+      "parents": [
+        "huggingface-hub"
+      ],
+      "scope": "runtime",
+      "license": "BSD-3-Clause"
+    },
+    {
+      "name": "filelock",
+      "version": "4.0.1",
+      "filename": "filelock-4.0.1-py3-none-any.whl",
+      "platform_tag": "py3-none-any",
+      "url": "https://files.pythonhosted.org/packages/29/33/af0635ab07fe83b1788a1dbe370ff3e226062495a998335cb18a1cac81aa/filelock-4.0.1-py3-none-any.whl",
+      "size": 106219,
+      "sha256": "481a321a27bef441e23c53371c6abc8d7d16e26b97090074ba44f7538a3fd55a",
+      "parents": [
+        "huggingface-hub",
+        "torch"
+      ],
+      "scope": "runtime",
+      "license": "MIT"
+    },
+    {
+      "name": "fsspec",
+      "version": "2026.9.0",
+      "filename": "fsspec-2026.9.0-py3-none-any.whl",
+      "platform_tag": "py3-none-any",
+      "url": "https://files.pythonhosted.org/packages/6c/c0/a98505f18594f1bce828bb159cec0fcf9860562f1a2c85913409fc8f3d9e/fsspec-2026.9.0-py3-none-any.whl",
+      "size": 221738,
+      "sha256": "8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f",
+      "parents": [
+        "huggingface-hub",
+        "torch"
+      ],
+      "scope": "runtime",
+      "license": "BSD-3-Clause"
+    },
+    {
+      "name": "h11",
+      "version": "0.16.0",
+      "filename": "h11-0.16.0-py3-none-any.whl",
+      "platform_tag": "py3-none-any",
+      "url": "https://files.pythonhosted.org/packages/04/4b/29cac41a4d98d144bf5f6d33995617b185d14b22401f75ca86f384e87ff1/h11-0.16.0-py3-none-any.whl",
+      "size": 37515,
+      "sha256": "63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86",
+      "parents": [
+        "httpcore"
+      ],
+      "scope": "runtime",
+      "license": "MIT"
+    },
+    {
+      "name": "hf-xet",
+      "version": "1.6.0",
+      "filename": "hf_xet-1.6.0-cp38-abi3-macosx_11_0_arm64.whl",
+      "platform_tag": "cp38-abi3-macosx_11_0_arm64",
+      "url": "https://files.pythonhosted.org/packages/4b/69/55b8dcf636142ae660fec1869fcac14c4da2e8412e14d6eee1523be77e9f/hf_xet-1.6.0-cp38-abi3-macosx_11_0_arm64.whl",
+      "size": 3876287,
+      "sha256": "f0906082d9932ae0c0057fa194041c22b4e2cdb46b2592ef3b91f020d62a081a",
+      "parents": [
+        "huggingface-hub"
+      ],
+      "scope": "runtime",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "httpcore",
+      "version": "1.0.9",
+      "filename": "httpcore-1.0.9-py3-none-any.whl",
+      "platform_tag": "py3-none-any",
+      "url": "https://files.pythonhosted.org/packages/7e/f5/f66802a942d491edb555dd61e3a9961140fd64c90bce1eafd741609d334d/httpcore-1.0.9-py3-none-any.whl",
+      "size": 78784,
+      "sha256": "2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55",
+      "parents": [
+        "httpx"
+      ],
+      "scope": "runtime",
+      "license": "BSD-3-Clause"
+    },
+    {
+      "name": "httpx",
+      "version": "0.28.1",
+      "filename": "httpx-0.28.1-py3-none-any.whl",
+      "platform_tag": "py3-none-any",
+      "url": "https://files.pythonhosted.org/packages/2a/39/e50c7c3a983047577ee07d2a9e53faf5a69493943ec3f6a384bdc792deb2/httpx-0.28.1-py3-none-any.whl",
+      "size": 73517,
+      "sha256": "d909fcccc110f8c7faf814ca82a9a4d816bc5a6dbfea25d6591d6985b8ba59ad",
+      "parents": [
+        "huggingface-hub"
+      ],
+      "scope": "runtime",
+      "license": "BSD-3-Clause"
+    },
+    {
+      "name": "huggingface-hub",
+      "version": "1.32.0",
+      "filename": "huggingface_hub-1.32.0-py3-none-any.whl",
+      "platform_tag": "py3-none-any",
+      "url": "https://files.pythonhosted.org/packages/1b/cf/d98dd561d6d0d7b7d7a64d1563f8aaaa7c235daee41c1c9bcc3da62420ed/huggingface_hub-1.32.0-py3-none-any.whl",
+      "size": 842906,
+      "sha256": "b0c7c80561969d9cdacdd55fce67ba9584cca0b9d4ea80957a3a5c1445fac5c8",
+      "parents": [
+        "mlx-whisper"
+      ],
+      "scope": "runtime",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "idna",
+      "version": "3.20",
+      "filename": "idna-3.20-py3-none-any.whl",
+      "platform_tag": "py3-none-any",
+      "url": "https://files.pythonhosted.org/packages/58/a2/bb081bab032533a855d44de1d56f8e8426114ff1ba5d1f07a438a0a654f8/idna-3.20-py3-none-any.whl",
+      "size": 69583,
+      "sha256": "ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c",
+      "parents": [
+        "anyio",
+        "httpx",
+        "requests"
+      ],
+      "scope": "runtime",
+      "license": "BSD-3-Clause"
+    },
+    {
+      "name": "jinja2",
+      "version": "3.1.6",
+      "filename": "jinja2-3.1.6-py3-none-any.whl",
+      "platform_tag": "py3-none-any",
+      "url": "https://files.pythonhosted.org/packages/62/a1/3d680cbfd5f4b8f15abc1d571870c5fc3e594bb582bc3b64ea099db13e56/jinja2-3.1.6-py3-none-any.whl",
+      "size": 134899,
+      "sha256": "85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67",
+      "parents": [
+        "torch"
+      ],
+      "scope": "runtime",
+      "license": "BSD-3-Clause"
+    },
+    {
+      "name": "llvmlite",
+      "version": "0.49.0",
+      "filename": "llvmlite-0.49.0-cp313-cp313-macosx_12_0_arm64.whl",
+      "platform_tag": "cp313-cp313-macosx_12_0_arm64",
+      "url": "https://files.pythonhosted.org/packages/7d/85/0b536a3c59f2636d9dd51dda832b6c1d0ffec37608429dedf128664918f1/llvmlite-0.49.0-cp313-cp313-macosx_12_0_arm64.whl",
+      "size": 40479230,
+      "sha256": "039fa4054a06f537fb39248d4472284ca96be311a142ec09e69f95630ab469cc",
+      "parents": [
+        "numba"
+      ],
+      "scope": "runtime",
+      "license": "BSD-2-Clause AND Apache-2.0 WITH LLVM-exception"
+    },
+    {
+      "name": "markupsafe",
+      "version": "3.0.3",
+      "filename": "markupsafe-3.0.3-cp313-cp313-macosx_11_0_arm64.whl",
+      "platform_tag": "cp313-cp313-macosx_11_0_arm64",
+      "url": "https://files.pythonhosted.org/packages/9c/d9/5f7756922cdd676869eca1c4e3c0cd0df60ed30199ffd775e319089cb3ed/markupsafe-3.0.3-cp313-cp313-macosx_11_0_arm64.whl",
+      "size": 12029,
+      "sha256": "116bb52f642a37c115f517494ea5feb03889e04df47eeff5b130b1808ce7c219",
+      "parents": [
+        "jinja2"
+      ],
+      "scope": "runtime",
+      "license": "BSD-3-Clause"
+    },
+    {
+      "name": "mlx",
+      "version": "0.32.2",
+      "filename": "mlx-0.32.2-cp313-cp313-macosx_14_0_arm64.whl",
+      "platform_tag": "cp313-cp313-macosx_14_0_arm64",
+      "url": "https://files.pythonhosted.org/packages/5e/d7/0f9717acf577621ff0899f311eaa16abbfd2ee5a5c2156313f49d080cb5f/mlx-0.32.2-cp313-cp313-macosx_14_0_arm64.whl",
+      "size": 619420,
+      "sha256": "65d3d29b66045ed8dd2d8e437c8770de325843c364f7b7c38cd8ae90a7eec854",
+      "parents": [
+        "direct",
+        "mlx-whisper"
+      ],
+      "scope": "runtime",
+      "license": "MIT"
+    },
+    {
+      "name": "mlx-metal",
+      "version": "0.32.2",
+      "filename": "mlx_metal-0.32.2-py3-none-macosx_14_0_arm64.whl",
+      "platform_tag": "py3-none-macosx_14_0_arm64",
+      "url": "https://files.pythonhosted.org/packages/f7/ab/ba1952908c5d2a5070cf1cfbfea0161c4751ea62299e2776819810917483/mlx_metal-0.32.2-py3-none-macosx_14_0_arm64.whl",
+      "size": 42516623,
+      "sha256": "3825fff379dbc107dd3413e564a06caeaa24819910ec49c0439e454c06a1b9b8",
+      "parents": [
+        "mlx"
+      ],
+      "scope": "runtime",
+      "license": "MIT"
+    },
+    {
+      "name": "mlx-whisper",
+      "version": "0.4.3",
+      "filename": "mlx_whisper-0.4.3-py3-none-any.whl",
+      "platform_tag": "py3-none-any",
+      "url": "https://files.pythonhosted.org/packages/22/b7/a35232812a2ccfffcb7614ba96a91338551a660a0e9815cee668bf5743f0/mlx_whisper-0.4.3-py3-none-any.whl",
+      "size": 890544,
+      "sha256": "6b82b6597a994643a3e5496c7bc229a672e5ca308458455bfe276e76ae024489",
+      "parents": [
+        "direct"
+      ],
+      "scope": "runtime",
+      "license": "MIT"
+    },
+    {
+      "name": "more-itertools",
+      "version": "11.1.0",
+      "filename": "more_itertools-11.1.0-py3-none-any.whl",
+      "platform_tag": "py3-none-any",
+      "url": "https://files.pythonhosted.org/packages/e8/3d/1087453384dbde46a8c7f9356eead2c58be8a7bf156bca40243377c85715/more_itertools-11.1.0-py3-none-any.whl",
+      "size": 72226,
+      "sha256": "4b65538ae22f6fed0ce4874efd317463a7489796a0939fa66824dd542125a192",
+      "parents": [
+        "mlx-whisper"
+      ],
+      "scope": "runtime",
+      "license": "MIT"
+    },
+    {
+      "name": "mpmath",
+      "version": "1.3.0",
+      "filename": "mpmath-1.3.0-py3-none-any.whl",
+      "platform_tag": "py3-none-any",
+      "url": "https://files.pythonhosted.org/packages/43/e3/7d92a15f894aa0c9c4b49b8ee9ac9850d6e63b03c9c32c0367a13ae62209/mpmath-1.3.0-py3-none-any.whl",
+      "size": 536198,
+      "sha256": "a0b2b9fe80bbcd81a6647ff13108738cfb482d481d826cc0e02f5b35e5c88d2c",
+      "parents": [
+        "sympy"
+      ],
+      "scope": "runtime",
+      "license": "BSD-3-Clause"
+    },
+    {
+      "name": "networkx",
+      "version": "3.6.1",
+      "filename": "networkx-3.6.1-py3-none-any.whl",
+      "platform_tag": "py3-none-any",
+      "url": "https://files.pythonhosted.org/packages/9e/c9/b2622292ea83fbb4ec318f5b9ab867d0a28ab43c5717bb85b0a5f6b3b0a4/networkx-3.6.1-py3-none-any.whl",
+      "size": 2068504,
+      "sha256": "d47fbf302e7d9cbbb9e2555a0d267983d2aa476bac30e90dfbe5669bd57f3762",
+      "parents": [
+        "torch"
+      ],
+      "scope": "runtime",
+      "license": "BSD-3-Clause"
+    },
+    {
+      "name": "numba",
+      "version": "0.67.0",
+      "filename": "numba-0.67.0-cp313-cp313-macosx_12_0_arm64.whl",
+      "platform_tag": "cp313-cp313-macosx_12_0_arm64",
+      "url": "https://files.pythonhosted.org/packages/49/dd/bd9fe772f6c84597b76cac229b3f2890f01a2c64fd70e48ceaae10dd65cb/numba-0.67.0-cp313-cp313-macosx_12_0_arm64.whl",
+      "size": 2744872,
+      "sha256": "77e1c7173fee57a0d84e006c7e70346689d6cb3e7db503489bae58646b4eff7b",
+      "parents": [
+        "mlx-whisper"
+      ],
+      "scope": "runtime",
+      "license": "BSD-2-Clause"
+    },
+    {
+      "name": "numpy",
+      "version": "2.5.3",
+      "filename": "numpy-2.5.3-cp313-cp313-macosx_14_0_arm64.whl",
+      "platform_tag": "cp313-cp313-macosx_14_0_arm64",
+      "url": "https://files.pythonhosted.org/packages/ab/2a/98282aa5b8f58b1157d440bb6282eed47e3632a5de53a714fbab17e659fe/numpy-2.5.3-cp313-cp313-macosx_14_0_arm64.whl",
+      "size": 5439695,
+      "sha256": "f9a2353b37a1a9e78fd82b27ad7e2a32a2d036604d18f02b05e3136c62ca3b09",
+      "parents": [
+        "mlx-whisper",
+        "numba",
+        "scipy"
+      ],
+      "scope": "runtime",
+      "license": "BSD-3-Clause AND bundled licenses"
+    },
+    {
+      "name": "packaging",
+      "version": "26.3",
+      "filename": "packaging-26.3-py3-none-any.whl",
+      "platform_tag": "py3-none-any",
+      "url": "https://files.pythonhosted.org/packages/63/34/ba1c580383c9eada3711951fef0795c80b829a078d72188184bcab9dd527/packaging-26.3-py3-none-any.whl",
+      "size": 129956,
+      "sha256": "d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c",
+      "parents": [
+        "huggingface-hub"
+      ],
+      "scope": "runtime",
+      "license": "Apache-2.0 OR BSD-2-Clause"
+    },
+    {
+      "name": "pyyaml",
+      "version": "6.0.3",
+      "filename": "pyyaml-6.0.3-cp313-cp313-macosx_11_0_arm64.whl",
+      "platform_tag": "cp313-cp313-macosx_11_0_arm64",
+      "url": "https://files.pythonhosted.org/packages/b1/16/95309993f1d3748cd644e02e38b75d50cbc0d9561d21f390a76242ce073f/pyyaml-6.0.3-cp313-cp313-macosx_11_0_arm64.whl",
+      "size": 173252,
+      "sha256": "2283a07e2c21a2aa78d9c4442724ec1eb15f5e42a723b99cb3d822d48f5f7ad1",
+      "parents": [
+        "huggingface-hub"
+      ],
+      "scope": "runtime",
+      "license": "MIT"
+    },
+    {
+      "name": "regex",
+      "version": "2026.9.10",
+      "filename": "regex-2026.9.10-cp313-cp313-macosx_11_0_arm64.whl",
+      "platform_tag": "cp313-cp313-macosx_11_0_arm64",
+      "url": "https://files.pythonhosted.org/packages/fa/68/241f88458b17c46ed2f80147a60a03b2ada7fb815c23b6bc76c298abb0a5/regex-2026.9.10-cp313-cp313-macosx_11_0_arm64.whl",
+      "size": 291741,
+      "sha256": "d8c668af8f7bdb1d18739c27d30cd9f4b371495a883f75a002fb7a39d740fecd",
+      "parents": [
+        "tiktoken"
+      ],
+      "scope": "runtime",
+      "license": "Apache-2.0 AND CNRI-Python"
+    },
+    {
+      "name": "requests",
+      "version": "2.34.2",
+      "filename": "requests-2.34.2-py3-none-any.whl",
+      "platform_tag": "py3-none-any",
+      "url": "https://files.pythonhosted.org/packages/a0/f4/c67b0b3f1b9245e8d266f0f112c500d50e5b4e83cb6f3b71b6528104182a/requests-2.34.2-py3-none-any.whl",
+      "size": 73075,
+      "sha256": "2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0",
+      "parents": [
+        "tiktoken"
+      ],
+      "scope": "runtime",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "scipy",
+      "version": "1.18.1",
+      "filename": "scipy-1.18.1-cp313-cp313-macosx_14_0_arm64.whl",
+      "platform_tag": "cp313-cp313-macosx_14_0_arm64",
+      "url": "https://files.pythonhosted.org/packages/9a/d7/21d890274f75ea37a8209d5519e72da3da90302e3b9fb8397a0918386a62/scipy-1.18.1-cp313-cp313-macosx_14_0_arm64.whl",
+      "size": 20456846,
+      "sha256": "ea324d9dd34c38bfb9bec8ca4d1b407db97dbb74029f566b8e322b1b6fe56fe6",
+      "parents": [
+        "mlx-whisper"
+      ],
+      "scope": "runtime",
+      "license": "BSD-3-Clause AND bundled licenses"
+    },
+    {
+      "name": "setuptools",
+      "version": "81.0.0",
+      "filename": "setuptools-81.0.0-py3-none-any.whl",
+      "platform_tag": "py3-none-any",
+      "url": "https://files.pythonhosted.org/packages/e1/e3/c164c88b2e5ce7b24d667b9bd83589cf4f3520d97cad01534cd3c4f55fdb/setuptools-81.0.0-py3-none-any.whl",
+      "size": 1062021,
+      "sha256": "fdd925d5c5d9f62e4b74b30d6dd7828ce236fd6ed998a08d81de62ce5a6310d6",
+      "parents": [
+        "torch"
+      ],
+      "scope": "runtime",
+      "license": "MIT"
+    },
+    {
+      "name": "sympy",
+      "version": "1.14.0",
+      "filename": "sympy-1.14.0-py3-none-any.whl",
+      "platform_tag": "py3-none-any",
+      "url": "https://files.pythonhosted.org/packages/a2/09/77d55d46fd61b4a135c444fc97158ef34a095e5681d0a6c10b75bf356191/sympy-1.14.0-py3-none-any.whl",
+      "size": 6299353,
+      "sha256": "e091cc3e99d2141a0ba2847328f5479b05d94a6635cb96148ccb3f34671bd8f5",
+      "parents": [
+        "torch"
+      ],
+      "scope": "runtime",
+      "license": "BSD-3-Clause"
+    },
+    {
+      "name": "tiktoken",
+      "version": "0.14.0",
+      "filename": "tiktoken-0.14.0-cp313-cp313-macosx_11_0_arm64.whl",
+      "platform_tag": "cp313-cp313-macosx_11_0_arm64",
+      "url": "https://files.pythonhosted.org/packages/ad/5f/6448cfe278c3664ba9ec5b5ac08344341f7dc3d42888476e215a14eda2be/tiktoken-0.14.0-cp313-cp313-macosx_11_0_arm64.whl",
+      "size": 1038820,
+      "sha256": "cbe2cc3bba939bcdaf103e03df9d5039d33887080b315624be28ec69059e5f94",
+      "parents": [
+        "mlx-whisper"
+      ],
+      "scope": "runtime",
+      "license": "MIT"
+    },
+    {
+      "name": "torch",
+      "version": "2.11.0",
+      "filename": "torch-2.11.0-cp313-cp313-macosx_11_0_arm64.whl",
+      "platform_tag": "cp313-cp313-macosx_11_0_arm64",
+      "url": "https://files.pythonhosted.org/packages/87/89/5ea6722763acee56b045435fb84258db7375c48165ec8be7880ab2b281c5/torch-2.11.0-cp313-cp313-macosx_11_0_arm64.whl",
+      "size": 80606801,
+      "sha256": "1e6debd97ccd3205bbb37eb806a9d8219e1139d15419982c09e23ef7d4369d18",
+      "parents": [
+        "mlx-whisper"
+      ],
+      "scope": "runtime",
+      "license": "BSD-3-Clause"
+    },
+    {
+      "name": "tqdm",
+      "version": "4.70.1",
+      "filename": "tqdm-4.70.1-py3-none-any.whl",
+      "platform_tag": "py3-none-any",
+      "url": "https://files.pythonhosted.org/packages/a7/03/921a3d3c75785aca9ebfbfcabfbc3a1be12e2ab5265deb026d55a5a3f83e/tqdm-4.70.1-py3-none-any.whl",
+      "size": 80199,
+      "sha256": "c293e525e6fef9c20e8728fd4612df02a0aa31bb5fe91ecd93e123b1b7bffa73",
+      "parents": [
+        "huggingface-hub",
+        "mlx-whisper"
+      ],
+      "scope": "runtime",
+      "license": "MPL-2.0 AND MIT"
+    },
+    {
+      "name": "typing-extensions",
+      "version": "4.16.0",
+      "filename": "typing_extensions-4.16.0-py3-none-any.whl",
+      "platform_tag": "py3-none-any",
+      "url": "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl",
+      "size": 45571,
+      "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
+      "parents": [
+        "anyio",
+        "huggingface-hub",
+        "torch"
+      ],
+      "scope": "runtime",
+      "license": "PSF-2.0"
+    },
+    {
+      "name": "urllib3",
+      "version": "2.8.0",
+      "filename": "urllib3-2.8.0-py3-none-any.whl",
+      "platform_tag": "py3-none-any",
+      "url": "https://files.pythonhosted.org/packages/92/9d/c4e665119135114480843e7ab388fa94d8480650450e6f8e26b70d323a4c/urllib3-2.8.0-py3-none-any.whl",
+      "size": 135717,
+      "sha256": "0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3",
+      "parents": [
+        "requests"
+      ],
+      "scope": "runtime",
+      "license": "MIT"
+    }
+  ]
+}

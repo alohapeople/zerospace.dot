@@ -1,0 +1,18 @@
+# Agents of this installation. Each section holds the settings of one independent conversation.
+# thread_id is filled in locally by the installer and is kept on updates; it is empty here on purpose.
+# model and reasoning apply to the next turn of the same conversation after an update.
+# sandbox and approval_policy are verified when the conversation is created.
+
+[zero]
+thread_id = ""
+model = "gpt-6.1-terra"
+reasoning = "medium"
+sandbox = "danger-full-access"
+approval_policy = "never"
+
+[task_manager]
+thread_id = ""
+model = "gpt-6.1-terra"
+reasoning = "medium"
+sandbox = "danger-full-access"
+approval_policy = "never"

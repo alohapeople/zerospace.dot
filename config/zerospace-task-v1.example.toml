@@ -1,0 +1,3 @@
+schema_version = 1
+workspace_root = "/ABSOLUTE/USER/WORKSPACE"
+codex_home = "/ABSOLUTE/AUTHORIZED/CODEX_HOME"
