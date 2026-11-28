@@ -18,6 +18,7 @@ dist/
 node_modules/
 downloads/*
 !downloads/README.md
+!downloads/version.json
 *.dmg
 *.pkg
 *.whl
