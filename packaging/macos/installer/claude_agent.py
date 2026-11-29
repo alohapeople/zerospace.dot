@@ -178,7 +178,7 @@ def _owned_processes(root, runner, previous=None):
         table = tomllib.loads((root / "config/zero.toml").read_text())["claude"]
     except (FileNotFoundError, KeyError):
         return {}
-    sessions = {table[role]["session_id"] for role in ("zero", "task_manager") if table[role]["session_id"]}
+    sessions = {table[role]["session_id"] for role in ("zero", "task_manager") if table.get(role, {}).get("session_id")}
     if not sessions:
         return {}
     if any(str(UUID(sid)) != sid for sid in sessions) or not Path(table["binary"]).is_absolute():
@@ -226,7 +226,7 @@ def _owned_processes(root, runner, previous=None):
         owned[pid] = value
         claudes.add(pid)
     for pid, (value, sid) in wrappers.items():
-        role = next(role for role in ("zero", "task_manager") if table[role]["session_id"] == sid)
+        role = next(role for role in ("zero", "task_manager") if table.get(role, {}).get("session_id") == sid)
         screen = host.get("screens", {}).get(role)
         canonical = (isinstance(screen, str) and re.fullmatch(r"[A-Za-z0-9_.-]+", screen)
                      and ("/usr/bin/script -q -a " + str(state / "logs" / (screen + ".log")) + " ") in rows[pid])

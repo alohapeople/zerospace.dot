@@ -75,7 +75,9 @@ DOCTOR = SkillSpec("doctor_skill", "zerospace-doctor", ("SKILL.md", "agents/open
 LINKS = SkillSpec("links_skill", "zerospace-links", ("SKILL.md", "agents/openai.yaml"), ())
 SECRETS = SkillSpec("secrets_skill", "zerospace-secrets", ("SKILL.md", "agents/openai.yaml", "scripts/zerospace-secrets"), ("scripts/zerospace-secrets",))
 CLAUDE = SkillSpec("claude_skill", "zerospace-claude", ("SKILL.md",), ())
-SPECS = (TASK, MESSAGING, CHANNEL, PLANNER, AUTOMATION, MAIL, CALENDAR, *LOCAL_SERVICES, DOCTOR, LINKS, SECRETS, CLAUDE, INBOX_ZERO)
+SPECS = (TASK, MESSAGING, CHANNEL, PLANNER, AUTOMATION, MAIL, CALENDAR, *LOCAL_SERVICES, DOCTOR, LINKS, SECRETS, INBOX_ZERO)
+# Older receipts and an interrupted removal still need to recognize the retired skill.
+KNOWN_SPECS = (*SPECS, CLAUDE)
 PREVIOUS_MAIL_FILES = ("SKILL.md", "agents/openai.yaml", "references/notifications.md", "references/setup.md", "scripts/zerospace-mail")
 PREVIOUS_MESSAGING_B6_FILES = ("SKILL.md", "agents/openai.yaml", "scripts/zerospace-messaging")
 PREVIOUS_MESSAGING_FILES = ("SKILL.md", "agents/openai.yaml")
@@ -258,8 +260,9 @@ def validate_descriptor(value: object, spec: SkillSpec = TASK, *, allow_legacy: 
 def metadata_generation(value: dict) -> str:
     if INBOX_ZERO.metadata_key in value:
         previous = {key: item for key, item in value.items() if key != INBOX_ZERO.metadata_key}
-        return ("inbox_zero" if metadata_generation(previous) == "claude"
-                and validate_descriptor(value[INBOX_ZERO.metadata_key], INBOX_ZERO) else "invalid")
+        if not validate_descriptor(value[INBOX_ZERO.metadata_key], INBOX_ZERO):
+            return "invalid"
+        return {"secrets": "inbox_zero", "claude": "inbox_zero_with_claude"}.get(metadata_generation(previous), "invalid")
     if CLAUDE.metadata_key in value:
         previous = {key: item for key, item in value.items() if key != CLAUDE.metadata_key}
         return ("claude" if metadata_generation(previous) == "secrets"
@@ -341,9 +344,11 @@ def _generation_specs(generation: str) -> tuple[SkillSpec, ...]:
     if generation == "links":
         return (TASK, MESSAGING, CHANNEL, PLANNER, AUTOMATION, MAIL, CALENDAR, *LOCAL_SERVICES, DOCTOR, LINKS)
     if generation == "secrets":
-        return SPECS[:-2]
-    if generation == "claude":
         return SPECS[:-1]
+    if generation == "claude":
+        return (*SPECS[:-1], CLAUDE)
+    if generation == "inbox_zero_with_claude":
+        return KNOWN_SPECS
     if generation == "inbox_zero":
         return SPECS
     return ()
@@ -430,6 +435,13 @@ def prepare_all(source_root: Path, root: Path, stage_root: Path, previous: dict 
         normalize(staged, spec)
         pairs.append((staged, target))
 
+    if previous and CLAUDE.metadata_key in previous:
+        retired = previous[CLAUDE.metadata_key]
+        _verify_previous(retired, root / "app" / CLAUDE.relative, CLAUDE, root)
+        old_path = Path(retired["destination"])
+        if old_path.exists():
+            pairs.append((None, old_path))
+
     if old_task:
         old_target = Path(old_task["destination"])
         if old_target != targets[TASK.metadata_key] and old_target.exists():
@@ -485,7 +497,7 @@ def verify_installed(metadata: dict, root: Path, *, allow_legacy: bool = False) 
 
 
 def is_allowed_destination(path: Path, root: Path, transaction_id: str | None = None) -> bool:
-    if any(path == destination(spec) for spec in SPECS):
+    if any(path == destination(spec) for spec in KNOWN_SPECS):
         return True
     candidates = [root / "config/installed-release.json"]
     if transaction_id:

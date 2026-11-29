@@ -81,6 +81,7 @@ def read_metadata(root: Path) -> dict[str, Any]:
                 METADATA_FIELDS | {"skill", "messaging_skill", "channel_skill", "planner_skill", "automation_skill", "mail_skill", "calendar_skill", "notes_skill", "contacts_skill", "reminders_skill", "doctor_skill", "links_skill", "secrets_skill"},
                 METADATA_FIELDS | {"skill", "messaging_skill", "channel_skill", "planner_skill", "automation_skill", "mail_skill", "calendar_skill", "notes_skill", "contacts_skill", "reminders_skill", "doctor_skill", "links_skill", "secrets_skill", "claude_skill"},
                 METADATA_FIELDS | {"skill", "messaging_skill", "channel_skill", "planner_skill", "automation_skill", "mail_skill", "calendar_skill", "notes_skill", "contacts_skill", "reminders_skill", "doctor_skill", "links_skill", "secrets_skill", "claude_skill", "inbox_zero_skill"},
+                METADATA_FIELDS | {"skill", "messaging_skill", "channel_skill", "planner_skill", "automation_skill", "mail_skill", "calendar_skill", "notes_skill", "contacts_skill", "reminders_skill", "doctor_skill", "links_skill", "secrets_skill", "inbox_zero_skill"},
             )
             and value.get("schema_version") == 1
             and value.get("manifest_schema") == 1

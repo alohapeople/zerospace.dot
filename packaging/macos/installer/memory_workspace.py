@@ -28,10 +28,18 @@ def provision(root, workspace):
             connection.executemany("INSERT OR IGNORE INTO memory_meta VALUES(?,?)",
                                    [("capture_since", now.isoformat()), ("provisioned_at", str(now.timestamp()))])
     database.chmod(0o600)
-    link = workspace / "pending-mail.md"
-    target = Path(root) / "state/mail-classification/pending-mail.md"
-    if link.is_symlink() and link.resolve() == target.resolve():
-        return
-    if link.exists() or link.is_symlink():
+    link = workspace / "pending.md"
+    directory = Path(root) / "state/mail-classification"
+    target = directory / "pending.md"
+    obsolete = directory / "pending-mail.md"
+    if link.is_symlink() and link.readlink() == obsolete:
+        link.unlink()
+    if not link.is_symlink() and not link.exists():
+        link.symlink_to(target)
+    elif not link.is_symlink() or link.resolve() != target.resolve():
         raise Pending("pending_mail_link_conflict")
-    link.symlink_to(target)
+    previous = workspace / "pending-mail.md"
+    if previous.is_symlink() and previous.readlink() == obsolete:
+        previous.unlink()
+    if obsolete.is_symlink() or obsolete.is_file():
+        obsolete.unlink()

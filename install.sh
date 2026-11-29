@@ -12,24 +12,24 @@ if [ "$(/usr/bin/uname -s)" != Darwin ] || [ "$(/usr/sbin/sysctl -n hw.optional.
 fi
 
 origin=https://github.com/alohapeople/zerospace.dot/releases/download
-archive_name=ZeroSpace-R221-macos-arm64.tar.gz
-archive_sha=c5923679e50fe20eb24c42a5ead79bac8720f0c1eff902ce352903b082a11996
-manifest_sha=6df970b1827ae311c247cd50f48efda796fa4e88544029313197f2bfe4b3dc3b
+archive_name=ZeroSpace-R222-macos-arm64.tar.gz
+archive_sha=0558046477682ad2c63078c8c495df55a6a720c95ee2006786da348b54d577fc
+manifest_sha=e971243462a23b517d89d793f422b9a67881209269653fc9618b0a4e3ba30555
 
 /bin/mkdir -p "$HOME/Downloads"
-work=$(/usr/bin/mktemp -d "$HOME/Downloads/ZeroSpace-R221.XXXXXX")
+work=$(/usr/bin/mktemp -d "$HOME/Downloads/ZeroSpace-R222.XXXXXX")
 cd "$work"
 /usr/bin/curl --fail --location --show-error --retry 2 --proto '=https' --proto-redir '=https' \
-    --output "$archive_name" "$origin/r221/$archive_name"
+    --output "$archive_name" "$origin/r222/$archive_name"
 printf '%s  %s\n' "$archive_sha" "$archive_name" | /usr/bin/shasum -a 256 -c -
 /usr/bin/tar -xzf "$archive_name"
 /bin/rm "$archive_name"
-printf '%s  %s\n' "$manifest_sha" R221/manifest.json | /usr/bin/shasum -a 256 -c -
-printf 'Verified release stored in %s/R221\n' "$work"
+printf '%s  %s\n' "$manifest_sha" R222/manifest.json | /usr/bin/shasum -a 256 -c -
+printf 'Verified release stored in %s/R222\n' "$work"
 product="$HOME/Library/Application Support/ZeroSpace"
 if [ -x "$product/bin/zerospace" ] && [ -f "$product/config/installed-release.json" ]; then
-    exec "$product/bin/zerospace" doctor update --apply --source "$work/R221" \
+    exec "$product/bin/zerospace" doctor update --apply --source "$work/R222" \
         --expected-manifest-sha256 "$manifest_sha" --json
 fi
-exec /bin/sh "$work/R221/zerospace-bootstrap-1.1.0.sh" --source "$work/R221" \
+exec /bin/sh "$work/R222/zerospace-bootstrap-1.1.0.sh" --source "$work/R222" \
     --expected-manifest-sha256 "$manifest_sha" --gui

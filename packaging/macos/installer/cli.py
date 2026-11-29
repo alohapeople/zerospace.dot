@@ -2030,7 +2030,7 @@ def _doctor_command(args, root: Path) -> int:
             fail("preflight_failed", component="model-gateway", phase="verify")
         data = json.loads(result.stdout).get("data", {})
         if args.e2e:
-            data.setdefault("picker", {})["e2e"] = {"status": "e2e_requires_desktop", "next_action": "Use the zerospace-claude skill with the running Desktop create/read/archive tools; do not spawn an app-server."}
+            data.setdefault("picker", {})["e2e"] = {"status": "e2e_requires_desktop", "next_action": "Use the running Codex Desktop create/read/archive tools to verify a reply from the selected model; do not spawn an app-server."}
         return emit(True, data)
     if operation == "update":
         from .update_doctor import execute, status as update_status
@@ -2525,9 +2525,6 @@ def _install_or_update(source_value: str, root: Path, *, check_only: bool = Fals
             if native_flow and current and native_operation == "product":
                 from .update_checks import capture
                 capture(root, transaction_id)
-            if current:
-                from .workspace_project import remember_installed_templates
-                remember_installed_templates(root, test=test_mode)
             transaction.commit(
                 staged,
                 metadata_holder,
@@ -3015,7 +3012,7 @@ def _run_cli(argv: list[str], *, chat_send: bool = False, message_deadline=None)
     reader_recover.add_argument("--expected-suppressed", type=int, metavar="COUNT",
                                 help="Abort suppression unless exactly COUNT pending iMessage replies match")
     reader_recover.add_argument("--json", action="store_true")
-    send = messaging_commands.add_parser("send", help="Send a message to zero, task-manager, a thread ID or the active channel")
+    send = messaging_commands.add_parser("send", help="Send a message to zero, a thread ID or the active channel")
     send.add_argument("--to")
     send.add_argument("--notify", choices=("true", "false"))
     send.add_argument("--assignment", action="store_true")

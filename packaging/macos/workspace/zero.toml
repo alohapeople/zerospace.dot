@@ -9,10 +9,3 @@ model = "gpt-6.1-terra"
 reasoning = "medium"
 sandbox = "danger-full-access"
 approval_policy = "never"
-
-[task_manager]
-thread_id = ""
-model = "gpt-6.1-terra"
-reasoning = "medium"
-sandbox = "danger-full-access"
-approval_policy = "never"

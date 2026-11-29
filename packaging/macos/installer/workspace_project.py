@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -25,7 +24,11 @@ import uuid
 
 R96_DIRECTORIES = ("Inbox", "Outbox", "Tasks", "Artifacts", ".agents", ".agents/skills")  # what installations before the directory list was recorded already have
 DIRECTORIES = (*R96_DIRECTORIES, "Worktrees")  # a directory added here is created once in existing projects, never again
-TEMPLATES = ("AGENTS.md", "ONBOARDING.md")
+ONBOARDING = ".onboarding.md"
+PREVIOUS_ONBOARDING = "ONBOARDING.md"
+TECHNICAL_GUIDES = (ONBOARDING, ".memory-import.md", ".create-zero-space.md", ".daily-review.md")
+MORNING_BRIEFING = ".morning-briefing.md"
+TEMPLATES = ("AGENTS.md", *TECHNICAL_GUIDES, MORNING_BRIEFING)
 ROLE_TEMPLATES = ("instructions/zero.md", "instructions/task-role.md")
 LANGUAGE_LINE = "The user's language is [{code}]."
 LOCK_WAIT = 120.0
@@ -234,32 +237,12 @@ def _desired(resources, language, names=TEMPLATES):
             text = source.read_text(encoding="utf-8")
         except (OSError, ValueError):
             raise Pending("workspace_templates_missing") from None
-        if not text.endswith("\n"):
+        if (text or name not in TECHNICAL_GUIDES) and not text.endswith("\n"):
             text += "\n"
         if name == "AGENTS.md":
             text += LANGUAGE_LINE.format(code=language) + "\n"
         desired[name] = text.encode("utf-8")
     return desired
-
-
-def _template_hashes(resources, language):
-    return {name: hashlib.sha256(data).hexdigest() for name, data in _desired(resources, language).items()}
-
-
-def remember_installed_templates(root, *, test):
-    """Keep the reference for local edits before the update replaces the packaged templates."""
-    workspace = target(test)
-    if not workspace or not (_state(root) / "project.json").is_file():
-        return
-    with _lock(root):
-        try:
-            record = _load(root, workspace, test)
-            if not record.get("native_setup") or not record.get("language") or "template_hashes" in record:
-                return
-            record["template_hashes"] = _template_hashes(root / "app/workspace", record["language"])
-        except Pending:
-            return  # Without the original templates, leave the workspace documents as found.
-        _save(root, record)
 
 
 def _write_file(path, data, mode, *, exclusive=False):
@@ -284,44 +267,39 @@ def _write_file(path, data, mode, *, exclusive=False):
             os.unlink(temporary)
 
 
-def _seed_instructions(workspace, resources, language):
-    names = (*TEMPLATES, *ROLE_TEMPLATES)
-    desired = _desired(resources, language, names)
+def _relocate_onboarding(workspace, before_write=None):
+    old, new = workspace / PREVIOUS_ONBOARDING, workspace / ONBOARDING
+    if not old.exists() and not old.is_symlink():
+        return
+    if old.is_symlink() or not old.is_file() or new.is_symlink() or (new.exists() and not old.samefile(new)):
+        raise Pending("onboarding_path_conflict")
+    if before_write:
+        before_write([ONBOARDING])
+    if not new.exists():
+        os.link(old, new)  # Exclusive. Both names identify the same file if interrupted here.
+    old.unlink()
+
+
+def _sync_instructions(root, workspace, resources, language, *, initial=False, before_write=None):
+    """Seed the user's briefing once and back up system instructions before replacing them."""
     directory = workspace / "instructions"
     if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
         raise Pending("workspace_conflict")
     directory.mkdir(exist_ok=True)
+    names = (*TEMPLATES, *ROLE_TEMPLATES)
+    if not initial:
+        names = tuple(name for name in names if name != MORNING_BRIEFING)
+    current = {}
     for name in names:
         path = workspace / name
-        if path.is_symlink() or (path.exists() and not path.is_file()):
+        if path.parent.is_symlink():
             raise Pending("workspace_conflict")
-    changed = []
-    try:
-        for name in ("ONBOARDING.md", "AGENTS.md", *ROLE_TEMPLATES):
-            path = workspace / name
-            if not path.exists() and _write_file(path, desired[name], 0o644, exclusive=True):
-                changed.append(name)
-    except OSError:
-        raise Pending("instructions_incomplete") from None
-    return {"changed": changed, "backup": None}
-
-
-def _sync_instructions(root, workspace, resources, language, *, create_missing, before_write=None, managed=None):
-    """Replace only AGENTS.md and ONBOARDING.md at the root of the project, atomically one by one. Every replaced document is
-    first copied in full into the installer's backup area and the copy is read back; a failed copy replaces nothing.
-    There is no joint transaction: a failure between the two writes is reported and the next run converges.
-    A document the user removed from an existing project is not regenerated; only the first creation writes absent ones."""
-    current = {}
-    for name in TEMPLATES:
-        path = workspace / name
         if path.is_symlink() or path.is_dir() or (path.exists() and not path.is_file()):
             raise Pending("workspace_conflict")
         current[name] = path.read_bytes() if path.exists() else None
-    desired = _desired(resources, language)
-    changed = [name for name in TEMPLATES if current[name] != desired[name] and (current[name] is not None or create_missing)]
-    if managed is not None:
-        changed = [name for name in changed if current[name] is not None
-                   and hashlib.sha256(current[name]).hexdigest() == managed.get(name)]
+    desired = _desired(resources, language, names)
+    changed = [name for name in names if current[name] != desired[name]
+               and (name != MORNING_BRIEFING or current[name] is None)]
     if not changed:
         return {"changed": [], "backup": None}
     backup = None
@@ -339,6 +317,7 @@ def _sync_instructions(root, workspace, resources, language, *, create_missing, 
                 except FileExistsError:
                     number += 1
             for name in replaced:
+                (backup / name).parent.mkdir(mode=0o700, exist_ok=True)
                 _write_file(backup / name, current[name], 0o600)
                 if (backup / name).read_bytes() != current[name]:
                     raise OSError("backup_unverified")
@@ -348,9 +327,13 @@ def _sync_instructions(root, workspace, resources, language, *, create_missing, 
         before_write(changed)  # the reload requirement is durable before the first document changes
     done = []
     try:
-        for name in sorted(changed, key=lambda item: item != "ONBOARDING.md"):  # the procedure first, the document that points to it last
+        for name in sorted(changed, key=lambda item: item != ONBOARDING):  # the procedure first, the document that points to it last
             path = workspace / name
-            _write_file(path, desired[name], path.stat().st_mode & 0o777 if path.exists() else 0o644)
+            if current[name] is None:
+                if not _write_file(path, desired[name], 0o644, exclusive=True):
+                    continue
+            else:
+                _write_file(path, desired[name], path.stat().st_mode & 0o777 if path.exists() else 0o644)
             done.append(name)
     except OSError:
         raise Pending("instructions_incomplete") from None
@@ -519,10 +502,9 @@ def _verify_thread(response, workspace, project_id):
     return thread
 
 
-ROLES = ("zero", "task_manager")
+ROLES = ("zero",)
 REASONING = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 ROLE_KEYS = ("thread_id", "model", "reasoning", "sandbox", "approval_policy")
-TM_TURN = "🧭 Task Manager"  # the one first message of the Task Manager conversation
 
 
 def _toml_value(value):
@@ -573,10 +555,7 @@ def _write_agents(path, tables):
 
 
 def agent_settings(root, resources, *, store=None, record=None):
-    """The shared agent configuration <root>/config/zero.toml: a [zero] and a [task_manager] section with thread_id, model,
-    reasoning, sandbox and approval_policy. Created from the packaged template when absent. An earlier flat file (model and
-    reasoning only) becomes the [zero] section and gains the packaged [task_manager] one. Local thread IDs are never taken
-    from the template and never removed. Invalid values are refused; nothing falls back silently. store={role: id} records IDs."""
+    """Manage the local Zero settings, retaining independent host configuration and historical records."""
     path = Path(root) / "config" / "zero.toml"
     source = Path(resources) / "zero.toml"
     try:
@@ -591,7 +570,7 @@ def agent_settings(root, resources, *, store=None, record=None):
     if current is None:
         tables, dirty = {name: dict(template[name]) for name in ROLES}, True
     elif "zero" not in current and set(current) == {"model", "reasoning"}:
-        tables = {"zero": {**template["zero"], **current}, "task_manager": dict(template["task_manager"])}
+        tables = {"zero": {**template["zero"], **current}}
         dirty = True
     else:
         tables = {name: (dict(value) if isinstance(value, dict) else value) for name, value in current.items()}
@@ -600,6 +579,12 @@ def agent_settings(root, resources, *, store=None, record=None):
         for name in ROLES:
             if name not in tables:
                 tables[name], dirty = dict(template[name]), True
+    if "task_manager" in tables:
+        legacy = tables["task_manager"]
+        if "retired_task_manager" in tables and tables["retired_task_manager"] != legacy:
+            raise Pending("agent_identity_conflict")
+        tables["retired_task_manager"] = tables.pop("task_manager")
+        dirty = True
     for name in ROLES:
         table = tables[name]
         if not isinstance(table, dict):
@@ -717,7 +702,7 @@ def _greeting_pending(holder):
 
 
 def needs_gateway_for_preparation(record):
-    return _greeting_pending(record) or _greeting_pending(record.get("task_manager") or {})
+    return _greeting_pending(record)
 
 
 def _gateway_gate(root, record, gateway):
@@ -823,82 +808,9 @@ def _codex(root, workspace, record, rpc, resources, control=None, gateway=None):
         _save(root, record)
 
 
-def _read_manager(codex, holder, workspace, project_id):
-    """Read-only identity check of a Task Manager that is already prepared. A second writing session on a conversation that
-    Codex Desktop has open can be refused, so an update never resumes, starts, renames or messages it."""
-    thread = codex.call("thread/read", {"threadId": holder["thread_id"], "includeTurns": False})["thread"]
-    if thread.get("cwd") != str(workspace) or thread.get("projectId") != project_id:
-        raise Pending("thread_mismatch")
-    return thread
-
-
-def _task_manager(root, workspace, record, rpc, resources, gateway=None):
-    """The Task Manager: an independent conversation in the same project as Zero. Created once, its ID recorded before anything
-    else is done with it, never replaced when it is merely unreachable. Model and reasoning come from [task_manager] in the shared
-    configuration. A prepared manager is only read during an update; a changed model or reasoning is kept in the file and reaches
-    the manager with its next real message (the common circuit supplies them on each send)."""
-    holder = record.setdefault("task_manager", {})
-    if _greeting_pending(holder):
-        _gateway_gate(root, record, gateway)
-    tables = agent_settings(root, resources, record=record,
-                            store={"zero": record["thread_id"], **({"task_manager": holder["thread_id"]} if holder.get("thread_id") else {})})
-    settings = tables["task_manager"]
-    model, effort = settings["model"], settings["reasoning"]
-    if not holder.get("thread_id") and settings["thread_id"]:
-        holder["thread_id"] = settings["thread_id"]  # a recorded identity is adopted, never replaced by a new conversation
-        _save(root, record)
-    _, thread_name = visible_names(workspace, record["test"])
-    name = thread_name.replace("🌑 Zero", "🧭 Task Manager")
-    with rpc as codex:
-        if not holder.get("thread_id"):
-            if holder.get("thread_attempted"):
-                # Nothing identifies a conversation as ours when the answer was lost, so none is adopted, renamed or initialized:
-                # another conversation of the project proves nothing. A human decision (or a recorded ID) resolves it.
-                raise Pending("outcome_unknown")
-            else:
-                holder["thread_attempted"] = True
-                _save(root, record)  # before the request
-                try:
-                    response = codex.call("thread/start", {"cwd": str(workspace), "projectId": record["project_id"], "ephemeral": False,
-                                                           "model": model, "config": {"model_reasoning_effort": effort},
-                                                           "sandbox": settings["sandbox"], "approvalPolicy": settings["approval_policy"]})
-                except Pending as exc:
-                    if exc.reason == "codex_rejected":
-                        holder["thread_attempted"] = False
-                        _save(root, record)
-                    raise
-                holder["thread_id"] = response["thread"]["id"]  # kept even if the answer is not acceptable
-                _save(root, record)
-                agent_settings(root, resources, store={"task_manager": holder["thread_id"]})
-                _verify_thread(response, workspace, record["project_id"])
-        elif holder.get("settings_ok"):
-            prepared = _read_manager(codex, holder, workspace, record["project_id"])
-        else:  # the initial preparation was interrupted: its planned recovery continues
-            _verify_thread(codex.call("thread/resume", {"threadId": holder["thread_id"]}), workspace, record["project_id"])
-        agent_settings(root, resources, store={"task_manager": holder["thread_id"]})
-        if not holder.get("named") and not holder.get("settings_ok"):
-            codex.call("thread/name/set", {"threadId": holder["thread_id"], "name": name})
-            holder["named"] = True
-            _save(root, record)
-        if not holder.get("settings_ok"):
-            _onboarding_turn(codex, record, model, effort, root, holder=holder, thread_id=holder["thread_id"], text=TM_TURN)
-        else:
-            if (prepared.get("model"), prepared.get("reasoningEffort")) != (model, effort):
-                holder["settings_deferred"] = True  # configured values differ from the persisted ones: they apply with the next real send
-            else:
-                holder.pop("settings_deferred", None)
-            _save(root, record)
-            return
-    with rpc as reopened:
-        _verify_settings(reopened, holder["thread_id"], model, effort)
-    holder["settings_ok"] = True
-    _save(root, record)
-
-
 def _summary(record, status, **extra):
     return {"status": status, "workspace": record["workspace_root"], "project_id": record["project_id"],
             "thread_id": record["thread_id"], "pinned": record["pinned"], "reason": record["reason"],
-            "task_manager": (record.get("task_manager") or {}).get("thread_id"),
             **({"desktop_project_id": record["desktop_project_id"], "project_owned": record["project_owned"]}
                if record.get("desktop_project_id") else {}), **extra}
 
@@ -958,7 +870,7 @@ def prepare(root, workspace, resources, *, test, rpc=None, control=None, lease_r
                         with tempfile.TemporaryDirectory(dir=workspace.parent) as scratch:
                             staged = Path(scratch) / workspace.name
                             _structure(staged)
-                            _seed_instructions(staged, resources, language)
+                            _sync_instructions(root, staged, resources, language)
                             publish_missing(staged, workspace)
                     _safe_directory(workspace)
                     _add_new_directories(workspace, record)
@@ -977,21 +889,10 @@ def prepare(root, workspace, resources, *, test, rpc=None, control=None, lease_r
                         record.update(reload_pending=True)  # durable before the first document changes; cleared only when a new session is shown
                         _save(root, record)
 
+                _relocate_onboarding(workspace, mark_reload)
                 native_setup = record.get("native_setup")
-                if not existing_thread:
-                    if not record.get("settings_ok"):
-                        changes = _seed_instructions(workspace, resources, language)
-                    else:
-                        changes = {"changed": [], "backup": None}
-                else:
-                    changes = _sync_instructions(root, workspace, resources, language, create_missing=not record.get("instructions_created", legacy),
-                                                 before_write=mark_reload,
-                                                 managed=record.get("template_hashes", {}) if native_setup else None)
-                if native_setup:
-                    shipped = _template_hashes(resources, language)
-                    if record.get("template_hashes") != shipped:
-                        record["template_hashes"] = shipped
-                        _save(root, record)
+                initial = not existing_thread and not record.get("instructions_created") and (not legacy or native_setup)
+                changes = _sync_instructions(root, workspace, resources, language, initial=initial, before_write=mark_reload)
                 if not record.get("instructions_created") or record.get("language") != language:
                     record.update(instructions_created=True, language=language)
                     _save(root, record)
@@ -1027,13 +928,13 @@ def prepare(root, workspace, resources, *, test, rpc=None, control=None, lease_r
                         destination = _bind(control or default_control(root), record)
                         record["destination_bound"] = bool(record.get("destination_bound")) or destination in {"BOUND", "UNCHANGED"}
                         _save(root, record)
-                    _task_manager(root, workspace, record, rpc, resources, gateway)
+                    agent_settings(root, resources, record=record, store={"zero": record["thread_id"]})
                     return _summary(record, "READY", verification=verification, **info, **({"destination": destination} if destination else {}))
                 rpc = rpc or CodexRPC(root, test=test, progress=progress)
                 _codex(root, workspace, record, rpc, resources, control, gateway)
                 record["reason"] = None
                 _save(root, record)
-                _task_manager(root, workspace, record, rpc, resources, gateway)
+                agent_settings(root, resources, record=record, store={"zero": record["thread_id"]})
                 return _summary(record, "READY", verification="confirmed", **info)
             except (Pending, OSError) as exc:
                 record["reason"] = _reason(exc)  # saved while still holding the lock
@@ -1060,9 +961,12 @@ def refresh_templates(root, workspace, resources):
         with _lock(root):
             record = _load(root, workspace, True)
             _safe_directory(workspace)
+            _relocate_onboarding(workspace)
             stamp = time.strftime("%Y%m%dT%H%M%S")
             backup = _state(root) / "template-backups" / stamp
             for name in TEMPLATES:
+                if name == MORNING_BRIEFING:
+                    continue
                 current, packaged = workspace / name, Path(resources) / name
                 if current.is_symlink() or current.is_dir() or not packaged.is_file():
                     raise Pending("workspace_conflict")
@@ -1142,14 +1046,6 @@ def retire_installation(root, *, rpc=None, control=None):
                         codex.call("thread/archive", {"threadId": record["thread_id"]})
                         record["thread_archived"] = True
                         _save(root, record)
-                    manager = record.get("task_manager") or {}
-                    if manager.get("thread_id") and not manager.get("archived"):
-                        thread = codex.call("thread/read", {"threadId": manager["thread_id"], "includeTurns": False})["thread"]
-                        if thread.get("cwd") != record["workspace_root"] or thread.get("projectId") != record["project_id"]:
-                            raise Pending("identity_unconfirmed")
-                        codex.call("thread/archive", {"threadId": manager["thread_id"]})
-                        manager["archived"] = True
-                        _save(root, record)
                     if record["project_id"] and not record.get("project_deleted"):
                         if record.get("project_owned") is True:  # a project that was already there is not ours to delete
                             codex.call("project/delete", {"projectId": record["project_id"]})
@@ -1157,7 +1053,7 @@ def retire_installation(root, *, rpc=None, control=None):
                         _save(root, record)
                 forget_thread_ids(root)
                 retired = {"project_id": record["project_id"], "thread_id": record["thread_id"], "archived": bool(record.get("thread_archived")),
-                           "task_manager_thread_id": manager.get("thread_id"),
+                           "task_manager_thread_id": (record.get("task_manager") or {}).get("thread_id"),
                            "project_kept": record.get("project_owned") is False}
                 kept = {key: record[key] for key in ("instance_id", "schema_version", "workspace_root", "test", "workspace_owned")}
                 kept["structure_created"] = True  # the preserved documents are the user's now: a later installation registers them, not regenerates them
@@ -1205,14 +1101,6 @@ def retire(root, workspace, *, documents=None, rpc=None, control=None):
                                 _save(root, record)
                             codex.call("thread/archive", {"threadId": record["thread_id"]})
                             record["thread_archived"] = True
-                            _save(root, record)
-                        manager = record.get("task_manager") or {}
-                        if manager.get("thread_id") and not manager.get("archived"):
-                            thread = codex.call("thread/read", {"threadId": manager["thread_id"], "includeTurns": False})["thread"]
-                            if thread.get("cwd") != record["workspace_root"] or thread.get("projectId") != record["project_id"]:
-                                raise Pending("identity_unconfirmed")  # not the conversation this installation registered
-                            codex.call("thread/archive", {"threadId": manager["thread_id"]})
-                            manager["archived"] = True
                             _save(root, record)
                         if record["project_id"] and not record.get("project_deleted"):
                             if record.get("project_owned") is True:  # a project that was already there is not ours to delete

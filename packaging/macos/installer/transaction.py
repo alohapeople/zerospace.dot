@@ -1144,7 +1144,7 @@ class Transaction:
                     or preparation and {"NATIVE_PREPARED", "ROLLED_BACK"}.issubset(payload["completed_steps"])):
                 raise ValueError()
             # Services, managed skills, keep-awake, host, receipt, audio selection and one retired Task destination.
-            max_external_files = len(managed) + len(skills.SPECS) + 5
+            max_external_files = len(managed) + len(skills.KNOWN_SPECS) + 5
             if not isinstance(payload["external_files"], list) or len(payload["external_files"]) > max_external_files:
                 raise ValueError()
             allowed_plists_directory = Path.home() / "Library/LaunchAgents"
@@ -1696,7 +1696,7 @@ class Transaction:
         for index, (source, destination) in enumerate(external_files):
             if source is not None:
                 destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                if destination.name in {spec.name for spec in skills.SPECS}:
+                if destination.name in {spec.name for spec in skills.KNOWN_SPECS}:
                     skills.safe_path(destination)
                 self._move(source, destination, f"NEW_PLIST_{index}_MOVED")
 
@@ -1924,7 +1924,7 @@ class Transaction:
             for _, destination in external_files
         ]
         for _, destination in external_files:
-            if destination.name in {spec.name for spec in skills.SPECS}:
+            if destination.name in {spec.name for spec in skills.KNOWN_SPECS}:
                 if not skills.is_allowed_destination(destination, self.root, self.transaction_id):
                     fail("path_invalid", component="skill", phase="preflight")
                 skills.safe_path(destination)
@@ -2049,7 +2049,7 @@ def recover_pending(
                 for item in payload.get("external_files", []):
                     destination = Path(item["destination"])
                     backup = Path(item["backup"])
-                    skill_target = destination.name in {spec.name for spec in skills.SPECS} and skills.is_allowed_destination(destination, root, transaction_id)
+                    skill_target = destination.name in {spec.name for spec in skills.KNOWN_SPECS} and skills.is_allowed_destination(destination, root, transaction_id)
                     if not destination.is_absolute() or destination.parent != backup.parent or ("com.alohapeople.zerospace" not in destination.name and not skill_target) or backup.name != f".{destination.name}.previous.{transaction_id}":
                         raise ValueError
                     if skill_target:
