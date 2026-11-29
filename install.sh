@@ -12,24 +12,24 @@ if [ "$(/usr/bin/uname -s)" != Darwin ] || [ "$(/usr/sbin/sysctl -n hw.optional.
 fi
 
 origin=https://github.com/alohapeople/zerospace.dot/releases/download
-archive_name=ZeroSpace-R219-macos-arm64.tar.gz
-archive_sha=b283b7034a770da7203d0acf0c3701e37e5cbe6f15232446bc74bbe90bb94958
-manifest_sha=fb4854b49dae50b7679450cd1f8334ee309d462693f4db6bdb235ad7217de500
+archive_name=ZeroSpace-R221-macos-arm64.tar.gz
+archive_sha=c5923679e50fe20eb24c42a5ead79bac8720f0c1eff902ce352903b082a11996
+manifest_sha=6df970b1827ae311c247cd50f48efda796fa4e88544029313197f2bfe4b3dc3b
 
 /bin/mkdir -p "$HOME/Downloads"
-work=$(/usr/bin/mktemp -d "$HOME/Downloads/ZeroSpace-R219.XXXXXX")
+work=$(/usr/bin/mktemp -d "$HOME/Downloads/ZeroSpace-R221.XXXXXX")
 cd "$work"
 /usr/bin/curl --fail --location --show-error --retry 2 --proto '=https' --proto-redir '=https' \
-    --output "$archive_name" "$origin/r219/$archive_name"
+    --output "$archive_name" "$origin/r221/$archive_name"
 printf '%s  %s\n' "$archive_sha" "$archive_name" | /usr/bin/shasum -a 256 -c -
 /usr/bin/tar -xzf "$archive_name"
 /bin/rm "$archive_name"
-printf '%s  %s\n' "$manifest_sha" R219/manifest.json | /usr/bin/shasum -a 256 -c -
-printf 'Verified release stored in %s/R219\n' "$work"
+printf '%s  %s\n' "$manifest_sha" R221/manifest.json | /usr/bin/shasum -a 256 -c -
+printf 'Verified release stored in %s/R221\n' "$work"
 product="$HOME/Library/Application Support/ZeroSpace"
 if [ -x "$product/bin/zerospace" ] && [ -f "$product/config/installed-release.json" ]; then
-    exec "$product/bin/zerospace" doctor update --apply --source "$work/R219" \
-        --expected-manifest-sha256 "$manifest_sha" --delay-seconds 15 --json
+    exec "$product/bin/zerospace" doctor update --apply --source "$work/R221" \
+        --expected-manifest-sha256 "$manifest_sha" --json
 fi
-exec /bin/sh "$work/R219/zerospace-bootstrap-1.1.0.sh" --source "$work/R219" \
+exec /bin/sh "$work/R221/zerospace-bootstrap-1.1.0.sh" --source "$work/R221" \
     --expected-manifest-sha256 "$manifest_sha" --gui

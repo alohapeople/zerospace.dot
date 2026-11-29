@@ -265,6 +265,7 @@ def make_zipapp(repo: Path, output: Path) -> None:
         entries[f"zerospace_installer/{path.name}"] = path.read_bytes()
     # One protocol implementation, copied verbatim into the standalone installer.
     entries["zerospace_installer/active_app.py"] = (repo / "src/zerospace_codex/active_app.py").read_bytes()
+    entries["zerospace_installer/zero_access.py"] = (repo / "src/zerospace_codex/zero_access.py").read_bytes()
     for name in ("native_lifetime.py", "native_subprocess.py", "pending.py"):
         key = f"zerospace_installer/{name}"
         if key in entries:
@@ -491,13 +492,6 @@ def asset(asset_id: str, path: Path, version: str, destination: str, compression
     }
 
 
-def compatibility_predecessors(path: str | None) -> list[str]:
-    values = ["legacy-b5946bd71236"] if path is None else json.loads(Path(path).read_text(encoding="utf-8"))
-    if not isinstance(values, list) or any(not isinstance(value, str) or not re.fullmatch(r"(?:legacy-[0-9a-f]{12}|zerospace-[0-9A-Za-z.+-]+-darwin-arm64\.[0-9]+\+[0-9a-f]{12})", value) for value in values) or len(values) != len(set(values)):
-        raise SystemExit("invalid predecessor release IDs")
-    return sorted(values)
-
-
 def _claude_sdk_module(repo: Path):
     import importlib.util
     spec = importlib.util.spec_from_file_location("zerospace_claude_sdk_release", repo / "packaging/macos/claude_sdk_release.py")
@@ -552,7 +546,6 @@ def build(args: argparse.Namespace) -> None:
     if changed:
         raise SystemExit("Protected macOS host inputs changed:\n" + "\n".join(changed))
     cache = Path(args.artifact_cache).resolve()
-    predecessors = compatibility_predecessors(getattr(args, "from_releases", None))
     if output.exists():
         raise SystemExit("output already exists")
     head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
@@ -744,7 +737,7 @@ def build(args: argparse.Namespace) -> None:
             "python_dependencies": {"lock_version": 1, "lock_asset": "python-lock", "install_mode": "no-index-no-deps-require-hashes", "count": 35},
             "node_lock": {"asset": "node-lock", "package_assets_lock": "node-assets", "audit_asset": "node-audit", "lockfile_version": 3, "install_command": "npm ci --ignore-scripts=false", "audit_expected": 0},
             "asr_model": {"provider": "huggingface", "repository": "mlx-community/whisper-large-v3-turbo", "revision": MODEL_REVISION, "files": model_ids, "offline_required": True},
-            "compatibility": {"min_installer": "1.1.0", "max_manifest_schema": 1, "from_release": predecessors, "migration": "none"},
+            "compatibility": {"min_installer": "1.1.0", "max_manifest_schema": 1, "from_release": [], "migration": "none"},
             "assets": assets,
         }
         (output / "manifest.json").write_bytes(canonical(manifest))
@@ -762,7 +755,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--source-commit", required=True)
     parser.add_argument("--source-date-epoch", required=True, type=int)
     parser.add_argument("--repo", required=True)
-    parser.add_argument("--from-releases", help="JSON file containing exact supported predecessor release IDs")
     parser.add_argument("--version-output", help="Informational descriptor outside the release; default: sibling version.json")
     parser.add_argument('--audio-from-release', help='Reuse audio bytes from this authenticated release when its audio source matches')
     parser.add_argument('--audio-manifest-sha256', help='Required manifest pin for --audio-from-release')

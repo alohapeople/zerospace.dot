@@ -1,6 +1,8 @@
 # ZeroSpace for macOS
 
-ZeroSpace connects Codex on your Mac to local tools and messaging. R219 is the first public preproduction installer for Apple Silicon. Its minimum target is macOS 14. This candidate has been tested on an M1 running macOS 26.6.2.
+ZeroSpace connects Codex on your Mac to local tools and messaging. R221 is the current installer for Apple Silicon. Its minimum target is macOS 14. This candidate has been tested on an M1 running macOS 26.6.2.
+
+R221 improves iMessage and WhatsApp reply handling for large conversation items and updates the instructions for pairing Dot with Zero.
 
 ## Install
 
@@ -22,7 +24,7 @@ Choose **Install** and follow the prompts. macOS may ask you to grant permission
 
 ## Update
 
-Run the same commands for a newer release. If ZeroSpace is installed, the launcher submits the verified release to the installed Doctor and prints its receipt. Check progress with:
+Run the same commands to update directly from R219 or R220 to R221. If ZeroSpace is installed, the launcher submits the verified release to the installed Doctor and prints its receipt. Check progress with:
 
 ```sh
 "$HOME/Library/Application Support/ZeroSpace/bin/zerospace" doctor update --json

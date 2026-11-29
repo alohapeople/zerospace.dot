@@ -156,7 +156,7 @@ NSString *ZSSelectMode(NSArray<NSString *> *arguments) {
     return @"usage";
 }
 
-static NSDictionary *Receipt(NSString *root, NSString *bundle, NSError **error) {
+static NSDictionary *ReadReceipt(NSString *root, NSString *bundle, NSError **error) {
     if (!Canonical(root) || !Canonical(bundle) || !ZSPrivateDirectory(root,NO,error)) return nil;
     NSDictionary *receipt=ZSReadObject([root stringByAppendingPathComponent:@"config/native-app.json"],65536,error);
     NSArray *keys=@[@"schema_version",@"bundle_id",@"launch_mode",@"host_version",@"host_source_sha256",
@@ -179,6 +179,14 @@ static NSDictionary *Receipt(NSString *root, NSString *bundle, NSError **error) 
         ![ZSTreeDigest(bundle,error) isEqual:receipt[@"host_tree_sha256"]]) {
         ZSSetError(error,@"HOST_PRODUCT_MISMATCH"); return nil;
     }
+    return receipt;
+}
+
+static NSDictionary *Receipt(NSString *root, NSString *bundle, NSError **error) {
+    NSError *failure=nil;
+    NSDictionary *receipt;
+    @autoreleasepool { receipt=ReadReceipt(root,bundle,&failure); }
+    if (!receipt && error) *error=failure;
     return receipt;
 }
 
@@ -238,7 +246,11 @@ static NSDictionary *ValidateLocalPair(NSString *root, NSString *bundle, BOOL pr
     return receipt;
 }
 NSDictionary *ZSValidateInstalled(NSString *root, NSString *bundle, NSError **error) {
-    return ValidateLocalPair(root,bundle,NO,error);
+    NSError *failure=nil;
+    NSDictionary *receipt;
+    @autoreleasepool { receipt=ValidateLocalPair(root,bundle,NO,&failure); }
+    if (!receipt && error) *error=failure;
+    return receipt;
 }
 
 static BOOL NoPendingLifecycleTransactions(NSString *root, NSError **error) {
@@ -636,7 +648,7 @@ static int RunChildTo(NSArray *arguments, NSString *root, NSString *bundle, NSSt
     }
     if (fcntl(status[0],F_SETFL,O_NONBLOCK)) valid=NO;
     NSMutableData *buffer=[NSMutableData data];
-    while (spawnCode==0 && ((!reaped && !gone) || !eof)) {
+    while (spawnCode==0 && ((!reaped && !gone) || !eof)) @autoreleasepool {
         double now=Monotonic();
 #ifdef ZS_PRODUCT_LIFECYCLE
         if (service && getppid()!=[host[@"ppid"] intValue] && !RequestedSignal) RequestedSignal=SIGTERM;

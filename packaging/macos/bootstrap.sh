@@ -256,30 +256,7 @@ if [ "$test_mode" = 1 ] && [ -n "${ZEROSPACE_TEST_PYTHON:-}" ]; then
   python=$ZEROSPACE_TEST_PYTHON
   seed_dir=
 else
-  python_id=$(/usr/bin/plutil -extract python.asset raw -o - "$manifest" 2>/dev/null || true)
-  installer_id=$(/usr/bin/plutil -extract installer.asset raw -o - "$manifest" 2>/dev/null || true)
-  [ -n "$python_id" ] && [ -n "$installer_id" ] || { echo "manifest_invalid" >&2; exit 11; }
-  python_path=
-  python_size=
-  python_sha=
-  installer_path=
-  installer_size=
-  installer_sha=
-  index=0
-  while id=$(/usr/bin/plutil -extract "assets.$index.id" raw -o - "$manifest" 2>/dev/null); do
-    kind=$(/usr/bin/plutil -extract "assets.$index.source.kind" raw -o - "$manifest" 2>/dev/null || true)
-    path=$(/usr/bin/plutil -extract "assets.$index.source.path" raw -o - "$manifest" 2>/dev/null || true)
-    size=$(/usr/bin/plutil -extract "assets.$index.size" raw -o - "$manifest" 2>/dev/null || true)
-    sha=$(/usr/bin/plutil -extract "assets.$index.sha256" raw -o - "$manifest" 2>/dev/null || true)
-    if [ "$id" = "$python_id" ]; then python_path=$path; python_size=$size; python_sha=$sha; [ "$kind" = release-relative ] || exit 11; fi
-    if [ "$id" = "$installer_id" ]; then installer_path=$path; installer_size=$size; installer_sha=$sha; [ "$kind" = release-relative ] || exit 11; fi
-    index=$((index + 1))
-  done
-  for path in "$python_path" "$installer_path"; do
-    case "$path" in ""|/*|*..*|*\\*) echo "manifest_invalid" >&2; exit 11;; esac
-  done
-  for size in "$python_size" "$installer_size"; do case "$size" in ""|*[!0-9]*) echo "manifest_invalid" >&2; exit 11;; esac; done
-  [ "$python_size" -le 67108864 ] && [ "$installer_size" -le 16777216 ] || { echo "manifest_invalid" >&2; exit 11; }
+  python_id=$(manifest_field python.asset)
   python_archive=$executor/python-seed.tar.gz
   copy_asset "$python_id" "$python_archive" 67108864
   validation_dir=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/zerospace-bootstrap-validate.XXXXXX")

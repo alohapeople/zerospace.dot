@@ -9,7 +9,6 @@ cache=
 output=
 version=
 iteration=
-predecessors=
 version_output=
 audio_source=
 audio_pin=
@@ -19,7 +18,6 @@ while [ "$#" -gt 0 ]; do
     --output) output=$2; shift 2 ;;
     --zerospace-version) version=$2; shift 2 ;;
     --release-iteration) iteration=$2; shift 2 ;;
-    --from-releases) predecessors=$2; shift 2 ;;
     --version-output) version_output=$2; shift 2 ;;
     --audio-from-release) audio_source=$2; shift 2 ;;
     --audio-manifest-sha256) audio_pin=$2; shift 2 ;;
@@ -47,7 +45,6 @@ trap '/bin/rm -rf "$tools" "$verify_root"' EXIT HUP INT TERM
 commit=$(git -C "$repo" rev-parse HEAD)
 epoch=$(git -C "$repo" show -s --format=%ct HEAD)
 set --
-if [ -n "$predecessors" ]; then set -- --from-releases "$predecessors"; fi
 if [ -n "$version_output" ]; then set -- "$@" --version-output "$version_output"; fi
 if [ -n "$audio_source$audio_pin" ]; then
   [ -n "$audio_source" ] && [ -n "$audio_pin" ] || exit 2

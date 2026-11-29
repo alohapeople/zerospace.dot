@@ -74,15 +74,38 @@ NSString *ZSFileDigest(NSString *path, NSError **error) {
     CC_SHA256_Final(digest,&ctx); return Hex(digest);
 }
 static NSComparisonResult ByteOrder(NSString *a,NSString *b) {
-    NSData *x=[a dataUsingEncoding:NSUTF8StringEncoding], *y=[b dataUsingEncoding:NSUTF8StringEncoding];
-    int n=memcmp(x.bytes,y.bytes,MIN(x.length,y.length));
-    if (n) return n<0 ? NSOrderedAscending:NSOrderedDescending;
-    return x.length==y.length ? NSOrderedSame : (x.length<y.length ? NSOrderedAscending:NSOrderedDescending);
+    // Preserve the exact UTF-8 order hashed by the installer, including Unicode normalization.
+    @autoreleasepool {
+        int n=strcmp(a.UTF8String,b.UTF8String);
+        return n<0 ? NSOrderedAscending : (n>0 ? NSOrderedDescending : NSOrderedSame);
+    }
 }
 NSString *ZSTreeDigest(NSString *path, NSError **error) {
     return ZSTreeDigestWithLimit(path,4096,error);
 }
-NSString *ZSTreeDigestWithLimit(NSString *path, NSUInteger limit, NSError **error) {
+static BOOL HashEntry(CC_SHA256_CTX *ctx, NSString *path, NSString *entry, NSError **error) {
+    NSString *full=[entry isEqual:@"."]?path:[path stringByAppendingPathComponent:entry];
+    struct stat s; if (lstat(full.fileSystemRepresentation,&s)) { ZSSetError(error,@"NATIVE_TREE_CHANGED"); return NO; }
+    NSMutableData *line=[NSMutableData data];
+    NSArray<NSString *> *fields;
+    if (S_ISDIR(s.st_mode)) fields=@[@"D",entry,[NSString stringWithFormat:@"0%03o",s.st_mode&07777]];
+    else if (S_ISREG(s.st_mode)) {
+        NSString *hash=ZSFileDigest(full,error); if (!hash) return NO;
+        fields=@[@"F",entry,[NSString stringWithFormat:@"0%03o",s.st_mode&07777],
+                 [NSString stringWithFormat:@"%lld",(long long)s.st_size],hash];
+    } else if (S_ISLNK(s.st_mode)) {
+        NSString *target=[[NSFileManager defaultManager] destinationOfSymbolicLinkAtPath:full error:error];
+        if (!target) return NO;
+        fields=@[@"L",entry,target];
+    } else { ZSSetError(error,@"NATIVE_TREE_SPECIAL_FILE"); return NO; }
+    for (NSUInteger i=0;i<fields.count;i++) {
+        if (i) [line appendBytes:"\0" length:1];
+        [line appendData:[fields[i] dataUsingEncoding:NSUTF8StringEncoding]];
+    }
+    [line appendBytes:"\n" length:1]; CC_SHA256_Update(ctx,line.bytes,(CC_LONG)line.length);
+    return YES;
+}
+static NSString *TreeDigest(NSString *path, NSUInteger limit, NSError **error) {
     if (!limit || limit>100000) { ZSSetError(error,@"NATIVE_TREE_LIMIT"); return nil; }
     struct stat root;
     if (!ZSNoLinks(path) || lstat(path.fileSystemRepresentation,&root) || !S_ISDIR(root.st_mode)) {
@@ -91,7 +114,10 @@ NSString *ZSTreeDigestWithLimit(NSString *path, NSUInteger limit, NSError **erro
     NSDirectoryEnumerator *enumerator = [[NSFileManager defaultManager] enumeratorAtPath:path];
     if (!enumerator) { ZSSetError(error,@"NATIVE_TREE_UNAVAILABLE"); return nil; }
     NSMutableArray<NSString *> *entries=[NSMutableArray array];
-    for (NSString *entry in enumerator) {
+    for (;;) {
+        NSString *entry;
+        @autoreleasepool { entry=[enumerator nextObject]; }
+        if (!entry) break;
         [entries addObject:entry];
         if (entries.count>limit) { ZSSetError(error,@"NATIVE_TREE_LIMIT"); return nil; }
     }
@@ -99,27 +125,19 @@ NSString *ZSTreeDigestWithLimit(NSString *path, NSUInteger limit, NSError **erro
     [entries insertObject:@"." atIndex:0];
     CC_SHA256_CTX ctx; CC_SHA256_Init(&ctx);
     for (NSString *entry in entries) {
-        NSString *full=[entry isEqual:@"."]?path:[path stringByAppendingPathComponent:entry];
-        struct stat s; if (lstat(full.fileSystemRepresentation,&s)) { ZSSetError(error,@"NATIVE_TREE_CHANGED"); return nil; }
-        NSMutableData *line=[NSMutableData data];
-        NSArray<NSString *> *fields;
-        if (S_ISDIR(s.st_mode)) fields=@[@"D",entry,[NSString stringWithFormat:@"0%03o",s.st_mode&07777]];
-        else if (S_ISREG(s.st_mode)) {
-            NSString *hash=ZSFileDigest(full,error); if (!hash) return nil;
-            fields=@[@"F",entry,[NSString stringWithFormat:@"0%03o",s.st_mode&07777],
-                     [NSString stringWithFormat:@"%lld",(long long)s.st_size],hash];
-        } else if (S_ISLNK(s.st_mode)) {
-            NSString *target=[[NSFileManager defaultManager] destinationOfSymbolicLinkAtPath:full error:error];
-            if (!target) return nil;
-            fields=@[@"L",entry,target];
-        } else { ZSSetError(error,@"NATIVE_TREE_SPECIAL_FILE"); return nil; }
-        for (NSUInteger i=0;i<fields.count;i++) {
-            if (i) [line appendBytes:"\0" length:1];
-            [line appendData:[fields[i] dataUsingEncoding:NSUTF8StringEncoding]];
-        }
-        [line appendBytes:"\n" length:1]; CC_SHA256_Update(&ctx,line.bytes,(CC_LONG)line.length);
+        NSError *failure=nil;
+        BOOL ok;
+        @autoreleasepool { ok=HashEntry(&ctx,path,entry,&failure); }
+        if (!ok) { if (error) *error=failure; return nil; }
     }
     unsigned char digest[CC_SHA256_DIGEST_LENGTH]; CC_SHA256_Final(digest,&ctx); return Hex(digest);
+}
+NSString *ZSTreeDigestWithLimit(NSString *path, NSUInteger limit, NSError **error) {
+    NSString *digest;
+    NSError *failure=nil;
+    @autoreleasepool { digest=TreeDigest(path,limit,&failure); }
+    if (!digest && error) *error=failure;
+    return digest;
 }
 static int OpenLock(NSString *path, BOOL exclusive, BOOL create, NSError **error) {
     if (!ZSNoLinks(path)) { ZSSetError(error,@"NATIVE_PATH_UNSAFE"); return -1; }

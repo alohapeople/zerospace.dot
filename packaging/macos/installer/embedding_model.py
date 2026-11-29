@@ -17,7 +17,7 @@ from .metadata import tree_digest
 from .transaction import publish_missing
 
 
-def ensure(root, runtime, *, source=None, manifest=None, check_only=False, test_mode=False):
+def ensure(root, runtime, *, source=None, manifest=None, check_only=False, test_mode=False, logger=None):
     lock_path = runtime / "app/libexec/memory-embedding-lock.json"
     try:
         raw = lock_path.read_bytes()
@@ -59,8 +59,12 @@ def ensure(root, runtime, *, source=None, manifest=None, check_only=False, test_
         with tempfile.TemporaryDirectory(prefix=".gemma-", dir=target.parent) as scratch:
             work = Path(scratch)
             curl = os.environ.get("ZEROSPACE_TEST_CURL", "/usr/bin/curl") if test_mode else "/usr/bin/curl"
+            if logger is not None:
+                logger.emit("assets", "acquire", asset_id=asset.id)
             archive = acquire_asset(asset, source=source or work, downloads=work / "downloads",
                                     test_mode=test_mode, curl=curl)
+            if logger is not None:
+                logger.emit("assets", "verified", asset_id=asset.id)
             staged = work / "model"
             extract_tar(archive, staged)
             # Implicit archive directories inherit the launcher's umask. Pin their private modes too.

@@ -28,7 +28,7 @@ from .download import acquire_asset
 from .errors import InstallerError, fail
 from .extract import extract_tar, validate_macho_arm64
 from .logging import EventLogger
-from .manifest import Manifest, ensure_platform, load_and_validate_manifest, newer_release
+from .manifest import Asset, Manifest, ensure_platform, load_and_validate_manifest, newer_release
 from .metadata import NOT_INSTALLED, atomic_write_json, audio_component_expected, read_metadata, sha256_file, tree_digest
 from .preflight import _read_json_object, channel_state, ffmpeg_capability, legacy_delivery_gate, legacy_delivery_preflight, operational_checks, task_document_valid, task_v1_checks, routing_integrity_check, routing_operational_check, routing_summary
 from .transaction import Transaction, TransactionLock, pending_journals, recover_pending, transaction_active
@@ -372,7 +372,7 @@ def _acquire(manifest: Manifest, source: Path, workspace: Path, *, test_mode: bo
             if logger is None:
                 return
             if phase == "attempt":
-                logger.emit("assets", "download-attempt", asset_id=asset.id, attempt=fields["attempt"])
+                logger.emit("assets", "download-attempt", asset_id=asset.id, download_attempt=fields["attempt"])
             elif phase == "bytes" and hasattr(logger, "progress_bytes"):
                 logger.progress_bytes(asset.id, fields["received"], fields["total"])
         acquired[asset.id] = acquire_asset(asset, source=source, downloads=downloads, test_mode=test_mode, curl=curl,
@@ -609,16 +609,21 @@ def _validate_node_evidence(staged: Path, manifest: Manifest, acquired: dict[str
             fail("node_lock_invalid", component=asset.id, phase="preflight")
 
 
-def _add_verified_npm_tarball(npm: Path, source: Path, name: str, cache: Path, env: dict[str, str], component: str) -> None:
-    directory = cache / 'verified-tarballs'
-    directory.mkdir(mode=0o700, exist_ok=True)
-    tarball = directory / name
-    shutil.copyfile(source, tarball)
-    os.chmod(tarball, 0o600)
-    _run([str(npm), 'cache', 'add', str(tarball), '--cache', str(cache)], env=env, timeout=120, code='node_lock_invalid', component=component)
+def _cache_verified_npm_tarballs(npm: Path, assets: list[Asset], acquired: dict[str, Path], cache: Path, env: dict[str, str]) -> None:
+    tarballs = []
+    for asset in assets:
+        directory = cache / asset.id
+        directory.mkdir(mode=0o700)
+        tarball = directory / asset.name
+        shutil.copyfile(acquired[asset.id], tarball)
+        tarball.chmod(0o600)
+        tarballs.append(str(tarball))
+    if tarballs:
+        _run([str(npm), "cache", "add", *tarballs, "--offline", "--cache", str(cache)],
+             env=env, timeout=120, code="node_lock_invalid", component="npm-cache")
 
 
-def _preflight_staged(staged: Path, manifest: Manifest, acquired: dict[str, Path], *, test_mode: bool, install_root: Path, source=None) -> None:
+def _preflight_staged(staged: Path, manifest: Manifest, acquired: dict[str, Path], *, test_mode: bool, install_root: Path, source=None, logger=None) -> None:
     python = staged / "toolchain.new/python/bin/python3.13"
     node = staged / "toolchain.new/node/bin/node"
     npm = staged / "toolchain.new/node/bin/npm"
@@ -683,8 +688,7 @@ def _preflight_staged(staged: Path, manifest: Manifest, acquired: dict[str, Path
         (plugin / '.npmrc').write_text('allow-scripts=@whiskeysockets/baileys@7.0.0-rc14,protobufjs@7.6.6\n', encoding='utf-8')
         env = {"HOME": str(staged / "empty-home"), "PATH": f"{node.parent}:/usr/bin:/bin", "npm_config_audit": "false", "npm_config_fund": "false", "npm_config_update_notifier": "false"}
         Path(env["HOME"]).mkdir(mode=0o700, exist_ok=True)
-        for asset in npm_assets:
-            _add_verified_npm_tarball(npm, acquired[asset.id], asset.name, cache, env, asset.id)
+        _cache_verified_npm_tarballs(npm, npm_assets, acquired, cache, env)
         _run([str(npm), "ci", "--ignore-scripts=false", "--offline", "--cache", str(cache), "--prefix", str(plugin)], env=env, timeout=900, code="node_lock_invalid", component="npm-ci")
     probe_root = staged / "probe-root"
     probe_work = staged / "probe-work"
@@ -696,7 +700,7 @@ def _preflight_staged(staged: Path, manifest: Manifest, acquired: dict[str, Path
         _finalize_runtime(probe_root, probe_work, manifest, acquired, test_mode=test_mode)
         if any(a.id == "memory-embedding-lock" for a in manifest.assets):
             from .embedding_model import ensure
-            ensure(install_root, probe_root, source=source, manifest=manifest, test_mode=test_mode)
+            ensure(install_root, probe_root, source=source, manifest=manifest, test_mode=test_mode, logger=logger)
         _run(
             [
                 str(probe_root / "app/venv/bin/python"), "-B", "-I", "-s", "-E", "-c",
@@ -2107,12 +2111,17 @@ def _dot_link(root: Path, *, pair=None, clear=False) -> int:
         fail("dot_zero_unavailable", component="dot", phase="registration")
     try:
         if pair is not None or clear:
-            if not zero or os.environ.get("CODEX_THREAD_ID") != zero:
+            if __package__ == "zerospace_installer":
+                from .zero_access import additional_thread
+            else:
+                from zerospace_codex.zero_access import additional_thread
+            actor = os.environ.get("CODEX_THREAD_ID")
+            if not actor or not zero or actor not in (zero, additional_thread(root, zero)):
                 fail("dot_registration_requires_zero", component="dot", phase="registration")
             value = {}
             if pair is not None:
                 sender, relay = (str(UUID(thread)) for thread in pair)
-                if len({zero, sender, relay}) != 3:
+                if actor in (sender, relay) or len({zero, sender, relay}) != 3:
                     raise ValueError("distinct threads required")
                 value = {"zero_thread_id": zero, "dot_thread_id": sender, "relay_thread_id": relay}
             atomic_write_json(path, value)
@@ -2409,7 +2418,7 @@ def _install_or_update(source_value: str, root: Path, *, check_only: bool = Fals
                 read_metadata(root) if (root / "config/installed-release.json").exists() else None,
                 retired_launcher=staged / "app.new/skills/zerospace-task/scripts/zerospace-task" if first_native else None,
             )
-            _preflight_staged(staged, manifest, acquired, test_mode=test_mode, install_root=root, source=source)
+            _preflight_staged(staged, manifest, acquired, test_mode=test_mode, install_root=root, source=source, logger=logger)
             if native_flow and native_operation == "product":
                 from .recovery_runtime import preflight as recovery_preflight, publish as publish_recovery
                 recovery_preflight(root, staged)
@@ -3002,6 +3011,9 @@ def _run_cli(argv: list[str], *, chat_send: bool = False, message_deadline=None)
     reader_status.add_argument("--json", action="store_true")
     reader_recover = reader_commands.add_parser("recover")
     reader_recover.add_argument("--expected-checkpoint-sha256", required=True)
+    reader_recover.add_argument("--suppress-pending", action="store_true", help="Suppress pending iMessage replies observed during Codex reader recovery")
+    reader_recover.add_argument("--expected-suppressed", type=int, metavar="COUNT",
+                                help="Abort suppression unless exactly COUNT pending iMessage replies match")
     reader_recover.add_argument("--json", action="store_true")
     send = messaging_commands.add_parser("send", help="Send a message to zero, task-manager, a thread ID or the active channel")
     send.add_argument("--to")
@@ -3219,7 +3231,9 @@ def _run_cli(argv: list[str], *, chat_send: bool = False, message_deadline=None)
                 with TransactionLock(root.parent):
                     if pending_journals(root) or skills.repair_journal(root).exists():
                         fail("transaction_failed", component="transaction", phase="read")
-                    data = channel_admin.installed_imessage_control(root, "reader-recover", expected_checkpoint_sha256=args.expected_checkpoint_sha256)
+                    data = channel_admin.installed_imessage_control(
+                        root, "reader-recover", expected_checkpoint_sha256=args.expected_checkpoint_sha256,
+                        suppress_pending=args.suppress_pending, expected_suppressed=args.expected_suppressed)
             payload = {"schema_version":1, "command":command_name, "ok":True, "status":"ok", "data":data, "warnings":[], "errors":[]}
             code = 0
         except InstallerError as exc:

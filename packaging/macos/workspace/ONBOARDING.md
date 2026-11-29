@@ -10,7 +10,11 @@ Check local date and time zone when needed for scheduling; do not infer them fro
 
 If they want to start working, help now and leave remaining setup for later. Each connection is optional.
 
-During the first installation, offer to import memory from ChatGPT. The user can generate and review that material in ChatGPT and decide what to supply. When they provide it for import, use zerospace-memory. If they defer, continue onboarding. On updates and resumed setups, respect the previous choice.
+During the first installation, offer to import memory from ChatGPT. If the user accepts, give them this prompt in their language to copy into ChatGPT:
+
+> Create a new downloadable Markdown file containing the information you already know about me that would help my personal assistant. Include my preferences, people, projects, decisions and agreements when you have evidence for them. Separate current facts from uncertain or superseded information. Include dates and sources when known. Omit credentials and anything I have asked you to forget. Leave out categories for which you have no information.
+
+Ask the user to review the file, remove anything they do not want to share, and attach the version they choose. When they supply it, use zerospace-memory to import the original, find the relevant wiki pages and update them using the skill’s shared template and citations. Open the imported source and read back the updated pages before reporting what was saved. If they defer, continue onboarding. On updates and resumed setups, respect the previous choice.
 
 ## 2. Connect what they need
 
