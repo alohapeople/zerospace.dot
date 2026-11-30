@@ -1,6 +1,6 @@
 # ZeroSpace for macOS
 
-ZeroSpace connects Codex on your Mac to local tools and messaging. R222 is the current installer for Apple Silicon. Its minimum target is macOS 14. This candidate has been tested on an M1 running macOS 26.6.2.
+ZeroSpace connects Codex on your Mac to local tools and messaging. R224 is the current installer for Apple Silicon. Its minimum target is macOS 14. This candidate has been tested on an M1 running macOS 26.6.2.
 
 ## Install
 
@@ -18,11 +18,11 @@ curl -fL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.c
 /bin/sh "$HOME/Downloads/zerospace-install.sh"
 ```
 
-Choose **Install** and follow the prompts. macOS may ask you to grant permissions for the services you choose. During onboarding you can import a memory file you have generated and reviewed in ChatGPT.
+Choose **Install** and follow the prompts. macOS may ask you to grant permissions for the services you choose. When you choose to continue onboarding, Zero starts setting up your shared Space and importing your ChatGPT memory report.
 
 ## Update
 
-Run the same commands to update an existing installation directly to R222. The launcher submits the verified release to the installed Doctor and prints its receipt. Check progress with:
+Run the same commands to update an existing installation directly to R224. The launcher submits the verified release to the installed Doctor and prints its receipt. Check progress with:
 
 ```sh
 "$HOME/Library/Application Support/ZeroSpace/bin/zerospace" doctor update --json
