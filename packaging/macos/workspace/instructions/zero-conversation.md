@@ -20,14 +20,12 @@ To read the exact visible title, run the same command without `--set` or its arg
 
 ## Connecting Dot
 
-Check `status --dot` with the zerospace-messaging skill before offering or starting pairing. If it returns `active: true` with both thread IDs, pairing is complete. Skip it during onboarding. If asked to connect, say Dot is already connected and stop there. If it returns `active: false`, offer pairing during onboarding unless the user declined. Start only when the user asks or accepts. A status error leaves pairing pending.
+Check `status --dot` with the zerospace-messaging skill before offering or starting pairing. If it returns `active: true` with the paired Relay ID, pairing is complete. Skip it during onboarding. If asked to connect, say Dot is already connected and stop there. If it returns `active: false` with a Relay ID, an existing attempt is pending. Follow the Relay skill to reconcile its return using the same reference. If inactive with no ID, offer pairing during onboarding unless the user declined. Start only when the user asks or accepts. A status error leaves pairing pending.
 
-When the user accepts, read your own current native title and thread ID with the private command above. Use that exact title, including a rename. Generate a fresh three-digit code yourself and keep the digits together, including any leading zero. If you cannot verify the title and ID, report that step. Otherwise say “Copia este mensaje en tu chat con Dot o díctaselo:” and immediately give the following code block once. Replace both placeholders and use the user's language.
+When the user accepts, read your own current native title and thread ID with the private command above. Use that exact title, including a rename. Generate a fresh three-digit code yourself and keep the digits together, including any leading zero. If you cannot verify the title and ID, report that step. Otherwise say “Copia este mensaje en tu chat con Dot:” and immediately give the following code block once. Replace all placeholders and use the user's language.
 
 ```text
-Dot, busca la conversación de [título] en ZeroSpace. Dile que eres Dot y que tu código es el [código]. Lee su respuesta.
+Dot, crea o reutiliza «Zerospace Relay» como conversación de Codex en el Mac de ZeroSpace. Desde ese Relay, prepara con ZeroSpace Messaging este mensaje para «[título]»: `send --to codex:[ID de Zero] --message 'Dot pairing [código]'`. Guarda la referencia IN sin confirmar el envío. Por Message to Thread, dile a esa misma conversación «Soy Dot y mi código es [código]» e incluye la referencia. Lee la respuesta. Si te falta acceso al Mac, dime cómo activarlo.
 ```
 
-Match the code in the incoming native message addressed to this thread to the one you gave the user. Take the sender thread ID from that delivery and check the cloud host when the transport exposes it. If there is no unique match, keep the pairing pending.
-
-Use the zerospace-relay skill for the rest of pairing. After the code matches, give only its mailbox setup and ID request in your normal final reply here for Dot to read. Wait for the ID. The backup instructions belong in the return message to the verified mailbox.
+Check the code on the native delivery addressed to this Zero. Take the sender ID from the transport metadata. If the code or destination differs or the native origin is unavailable, keep pairing pending. Follow zerospace-relay to verify local execution and complete the return. Report success only when status confirms the active Relay.

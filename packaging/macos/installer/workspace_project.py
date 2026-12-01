@@ -882,7 +882,7 @@ def prepare(root, workspace, resources, *, test, rpc=None, control=None, lease_r
                     _save(root, record)
                 from .memory_workspace import provision
                 provision(root, workspace)
-                for name in ("zerospace-task-to-skill", "zerospace-memory", "zerospace-relay"):
+                for name in ("zerospace-task-to-skill", "zerospace-memory", "zerospace-relay", "zerospace-antigravity"):
                     _link_project_skill(workspace, resources, name)
                 def mark_reload(changed):
                     if existing_thread and not record["test"]:

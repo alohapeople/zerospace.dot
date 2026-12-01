@@ -429,7 +429,7 @@ def make_app_tar(repo: Path, wheel: Path, output: Path, epoch: int, *, audio_ada
                 executable_members.add(archive_name)
     members.append(("payload/codex-relay/zerospace-codex-relay.mjs",
                     repo / "packaging/codex-relay/zerospace-codex-relay.mjs"))
-    for name in ("zerospace-task-to-skill", "zerospace-memory", "zerospace-relay"):
+    for name in ("zerospace-task-to-skill", "zerospace-memory", "zerospace-relay", "zerospace-antigravity"):
         members.append((f"payload/workspace/skills/{name}/SKILL.md",
                         repo / ".agents/skills" / name / "SKILL.md"))
     memory_launcher = "payload/workspace/skills/zerospace-memory/scripts/zerospace-memory"
@@ -445,7 +445,7 @@ def make_app_tar(repo: Path, wheel: Path, output: Path, epoch: int, *, audio_ada
         raise SystemExit("The model gateway source inventory is missing.")
     dependencies = model_gateway_dependencies or prepare_model_gateway(repo, output.parent)
     product_files = ["package.json", "package-lock.json", "THIRD_PARTY_NOTICES.md",
-                     *["src/" + name for name in ("gateway.mjs", "server.mjs", "session.mjs", "protocol.mjs", "catalog.mjs", "models.mjs", "search.mjs", "image-history.mjs", "catalog-observation.mjs", "workspace-harness.mjs")],
+                     *["src/" + name for name in ("gateway.mjs", "antigravity.mjs", "server.mjs", "session.mjs", "protocol.mjs", "catalog.mjs", "models.mjs", "search.mjs", "image-history.mjs", "catalog-observation.mjs", "workspace-harness.mjs")],
                      *["scripts/" + name for name in ("bridge_config.py", "runtime_paths.py", "picker.py")]]
     for name in product_files:
         members.append(("payload/model-gateway/" + name, gateway / name))

@@ -1,17 +1,17 @@
 # Downloads
 
-### R224 for Apple Silicon · preproduction
+### R225 for Apple Silicon · preproduction
 
-Use the [guided installation](../README.md#install) or download the [release archive](https://github.com/alohapeople/zerospace.dot/releases/download/r224/ZeroSpace-R224-macos-arm64.tar.gz). The archive is about 333 MiB. Its SHA-256 digest is:
+Use the [guided installation](../README.md#install) or download the [release archive](https://github.com/alohapeople/zerospace.dot/releases/download/r225/ZeroSpace-R225-macos-arm64.tar.gz). The archive is about 333 MiB. Its SHA-256 digest is:
 
 ```text
-cc07c69d2eab24a1f7514ddf1a527a873401ac2554d6afcac62afd5a1a24dc85
+563cf660384919a1231ca77fedfe0f7c87688cd5b6f6db6fc41ebda9b51cd494
 ```
 
-To install manually, verify the archive, extract it and run this command from the extracted `R224` directory:
+To install manually, verify the archive, extract it and run this command from the extracted `R225` directory:
 
 ```sh
-/bin/sh ./zerospace-bootstrap-1.1.0.sh --source "$PWD" --expected-manifest-sha256 872de462c0ce17e66971399cca875bd5f774018c74c5e0cac27bcdcde1274350 --gui
+/bin/sh ./zerospace-bootstrap-1.1.0.sh --source "$PWD" --expected-manifest-sha256 24680a77f29e048266007693dcd8c7b99b65bfdcfbabca0cc85d379efebe645f --gui
 ```
 
 ### Component downloads

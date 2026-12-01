@@ -1888,6 +1888,9 @@ def _internal_command(args, root: Path, sender: str, emit) -> int:
         data = bounded("internal-status", {"reference": args.reference})
     elif getattr(args, "confirm", None) is not None:
         data = bounded("internal-confirm", {"reference": args.confirm})
+        if data.get("to") == "dot" and data.get("state") in {"ready", "received", "uncertain", "sending"}:
+            data = channel_admin.installed_imessage_control(root, "dot-deliver", timeout=160,
+                                                          overrides={"reference": args.confirm})
     else:
         reference = args.reference or ("IN-" + uuid4().hex[:12])
         if not reference.startswith("IN-"):
@@ -2100,47 +2103,13 @@ def _repair_requested_channels(root: Path, data: dict) -> str | None:
     return None
 
 
-def _dot_link(root: Path, *, pair=None, clear=False) -> int:
-    """Store the two cloud thread IDs together. Zero has already checked the native exchange."""
-    path = root / "state/workspace/dot-link.json"
-    try:
-        zero = tomllib.loads((root / "config/zero.toml").read_text())["zero"]["thread_id"]
-    except FileNotFoundError:
-        zero = None
-    except (ValueError, KeyError, TypeError, OSError):
-        fail("dot_zero_unavailable", component="dot", phase="registration")
-    try:
-        if pair is not None or clear:
-            if __package__ == "zerospace_installer":
-                from .zero_access import additional_thread
-            else:
-                from zerospace_codex.zero_access import additional_thread
-            actor = os.environ.get("CODEX_THREAD_ID")
-            if not actor or not zero or actor not in (zero, additional_thread(root, zero)):
-                fail("dot_registration_requires_zero", component="dot", phase="registration")
-            value = {}
-            if pair is not None:
-                sender, relay = (str(UUID(thread)) for thread in pair)
-                if actor in (sender, relay) or len({zero, sender, relay}) != 3:
-                    raise ValueError("distinct threads required")
-                value = {"zero_thread_id": zero, "dot_thread_id": sender, "relay_thread_id": relay}
-            atomic_write_json(path, value)
-        else:
-            try:
-                value = json.loads(path.read_text())
-            except FileNotFoundError:
-                value = {}
-        active = bool(value and zero and value["zero_thread_id"] == zero)
-        data = {"active": active}
-        if active:
-            sender, relay = (str(UUID(value[key])) for key in ("dot_thread_id", "relay_thread_id"))
-            if len({zero, sender, relay}) != 3:
-                raise ValueError("invalid binding")
-            data.update(dot_thread_id=sender, relay_thread_id=relay, host_id="durable")
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        fail("dot_binding_invalid", component="dot", phase="registration")
-    print(json.dumps({"ok": True, "data": data}))
-    return 0
+def _dot_link(root: Path, *, pair=None, proof=None, code=None, archive=None, clear=False) -> int:
+    result = channel_admin.installed_imessage_control(root, "dot-link", overrides={
+        "relay": pair, "proof": proof, "code": code, "archive": archive == "true" if archive is not None else None, "clear": clear,
+        "actor": os.environ.get("CODEX_THREAD_ID")})
+    ok = result.pop("ok")
+    print(json.dumps({"ok": ok, "data": result}))
+    return 0 if ok else 34
 
 
 def _messaging_circuit(args, root: Path) -> int:
@@ -2929,13 +2898,16 @@ def _run_cli(argv: list[str], *, chat_send: bool = False, message_deadline=None)
     subparsers = parser.add_subparsers(dest="command", required=True)
     dot = subparsers.add_parser("dot-link", allow_abbrev=False)
     action = dot.add_mutually_exclusive_group(required=True)
-    action.add_argument("--set", dest="pair", nargs=2, metavar=("DOT_ID", "RELAY_ID"))
+    action.add_argument("--set", dest="pair", metavar="RELAY_ID")
+    dot.add_argument("--proof")
+    dot.add_argument("--code")
+    action.add_argument("--archive", choices=("true", "false"))
     action.add_argument("--clear", action="store_true")
     for name in ("version", "status"):
         child = subparsers.add_parser(name)
         child.add_argument("--json", action="store_true")
     gateway = subparsers.add_parser("model-gateway", allow_abbrev=False)
-    gateway.add_argument("gateway_operation", choices=("install", "migrate", "refresh", "status", "uninstall", "disable", "rollback", "models"))
+    gateway.add_argument("gateway_operation", choices=("install", "migrate", "refresh", "status", "uninstall", "disable", "rollback", "models", "enable-antigravity", "disable-antigravity"))
     gateway.add_argument("--codex-home")
     gateway.add_argument("--no-codex", action="store_true")
     gateway.add_argument("--wait-health", type=float, default=0)
@@ -3124,7 +3096,9 @@ def _run_cli(argv: list[str], *, chat_send: bool = False, message_deadline=None)
     test_mode = _test_mode()
     root = _internal_root(args.root_internal, test_mode=test_mode) if args.root_internal else _root(None, test_mode=test_mode)
     if args.command == "dot-link":
-        return _dot_link(root, pair=args.pair, clear=args.clear)
+        if not args.pair and (args.proof or args.code):
+            parser.error("--proof and --code require --set")
+        return _dot_link(root, pair=args.pair, proof=args.proof, code=args.code, archive=args.archive, clear=args.clear)
     if args.command == "doctor" and args.doctor_operation in {"update", "models", "memory"}:
         return _doctor_command(args, root)
     if chat_send:
