@@ -676,7 +676,7 @@ def _preflight_staged(staged: Path, manifest: Manifest, acquired: dict[str, Path
                 node_lock["lockfileVersion"] == 3
                 and packages_node["node_modules/@whiskeysockets/baileys"]["version"] == "7.0.0-rc14"
                 and packages_node["node_modules/sharp"]["version"] == "0.35.5"
-                and packages_node["node_modules/ws"]["version"] == "8.21.1"
+                and packages_node["node_modules/ws"]["version"] == "8.23.1"
             )
         except (OSError, KeyError, TypeError, json.JSONDecodeError):
             valid_pins = False

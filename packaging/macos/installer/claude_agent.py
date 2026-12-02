@@ -136,6 +136,10 @@ def _signal(pid, signum):
     os.kill(pid, signum)
 
 
+class _ProcessIdentityUnavailable(RuntimeError):
+    pass
+
+
 def _observe(pid):
     try:
         return _identity(pid)
@@ -144,7 +148,7 @@ def _observe(pid):
             os.kill(pid, 0)
         except ProcessLookupError:
             return None
-        raise RuntimeError("claude_process_identity_uncertain") from None
+        raise _ProcessIdentityUnavailable("claude_process_identity_uncertain") from None
 
 
 def _ledger_pids(state, sessions):
@@ -263,7 +267,13 @@ def _stop_owned(owned, clock, sleep, timeout):
         _still_owned(value)
     for signum, wait in ((signal.SIGTERM, min(timeout, 5)), (signal.SIGKILL, min(timeout, 2))):
         for value in owned.values():
-            if _still_owned(value):
+            try:
+                confirmed = _still_owned(value)
+            except _ProcessIdentityUnavailable:
+                # A child can exit and take down its terminal wrapper during
+                # this pass. Verify it again before signalling or confirming exit.
+                continue
+            if confirmed:
                 try:
                     _signal(value["pid"], signum)
                 except ProcessLookupError:

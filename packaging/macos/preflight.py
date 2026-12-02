@@ -409,7 +409,7 @@ def _check_lockfile(report: Report) -> None:
             "qrcode": "sha512-1ca71Zgiu6ORjHqFBDpnSMTR2ReToX4l1Au1VFLyVeBTFavzQnv5JxMFr3ukHVKpSrSA2MCk0lNJSykjUfz7Zg==",
             "smol-toml": "sha512-hpd+HLON7HdZXqYchMM/+LaTTbdK0AU3NngIJ4KVyWbY9bfQqdL9cD+4yf6dUoU2Ap4VsU0JkQi6FxAI1B2mXQ==",
         }
-        expected_overrides = {"sharp": "0.35.5", "ws": "8.21.1"}
+        expected_overrides = {"sharp": "0.35.5", "ws": "8.23.1"}
         if lock.get("lockfileVersion") != 3 or deps != expected or manifest["overrides"] != expected_overrides:
             raise ValueError
         for package, version in expected.items():

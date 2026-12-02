@@ -147,7 +147,7 @@ def validate_node_closure(node_archive: Path, plugin_source: Path, rows: list[di
         raise SystemExit("npm audit found vulnerabilities")
     return {
         "schema_version": 1,
-        "package_lock_sha256": "6a218d420cea83b3527140f36f161afcaf057a26f856f0f6b23f0e3f983ec455",
+        "package_lock_sha256": "ef02e6333882e0f15cfb2b65830d4ba58f270506a9d17b35e4a6272c8e322c51",
         "npm_version": "11.19.0",
         "audit_level": "low",
         "vulnerabilities": {level: 0 for level in ("info", "low", "moderate", "high", "critical", "total")},
@@ -382,7 +382,9 @@ def prepare_model_gateway(repo: Path, work: Path, *, node: Path | None = None, n
     source = repo / "packaging/model-gateway"
     for name in ("package.json", "package-lock.json"):
         shutil.copyfile(source / name, target / name)
-    node = node or Path(shutil.which("node") or Path.home() / "Library/Application Support/ZeroSpace/toolchain/node/bin/node")
+    node = node or repo / ".zerospace-dev/node/bin/node"
+    if not node.is_file():
+        raise SystemExit("Prepare the worktree Node 24.21.0 toolchain or pass the pinned release Node.")
     npm = node.parent / "npm"
     home = work / "model-gateway-home"
     home.mkdir(exist_ok=True, mode=0o700)
@@ -429,7 +431,7 @@ def make_app_tar(repo: Path, wheel: Path, output: Path, epoch: int, *, audio_ada
                 executable_members.add(archive_name)
     members.append(("payload/codex-relay/zerospace-codex-relay.mjs",
                     repo / "packaging/codex-relay/zerospace-codex-relay.mjs"))
-    for name in ("zerospace-task-to-skill", "zerospace-memory", "zerospace-relay", "zerospace-antigravity"):
+    for name in ("zerospace-task-to-skill", "zerospace-memory", "zerospace-relay", "zerospace-antigravity", "zerospace-ollama"):
         members.append((f"payload/workspace/skills/{name}/SKILL.md",
                         repo / ".agents/skills" / name / "SKILL.md"))
     memory_launcher = "payload/workspace/skills/zerospace-memory/scripts/zerospace-memory"
@@ -445,7 +447,7 @@ def make_app_tar(repo: Path, wheel: Path, output: Path, epoch: int, *, audio_ada
         raise SystemExit("The model gateway source inventory is missing.")
     dependencies = model_gateway_dependencies or prepare_model_gateway(repo, output.parent)
     product_files = ["package.json", "package-lock.json", "THIRD_PARTY_NOTICES.md",
-                     *["src/" + name for name in ("gateway.mjs", "antigravity.mjs", "server.mjs", "session.mjs", "protocol.mjs", "catalog.mjs", "models.mjs", "search.mjs", "image-history.mjs", "catalog-observation.mjs", "workspace-harness.mjs")],
+                     *["src/" + name for name in ("gateway.mjs", "antigravity.mjs", "ollama.mjs", "ollama-catalog.mjs", "server.mjs", "session.mjs", "protocol.mjs", "catalog.mjs", "models.mjs", "search.mjs", "image-history.mjs", "catalog-observation.mjs", "workspace-harness.mjs")],
                      *["scripts/" + name for name in ("bridge_config.py", "runtime_paths.py", "picker.py")]]
     for name in product_files:
         members.append(("payload/model-gateway/" + name, gateway / name))
@@ -554,8 +556,8 @@ def build(args: argparse.Namespace) -> None:
         raise SystemExit("source identity does not match repository HEAD")
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", args.zerospace_version):
         raise SystemExit("zerospace version invalid")
-    verify(repo / "plugins/whatsapp_baileys/package-lock.json", 58_266, "6a218d420cea83b3527140f36f161afcaf057a26f856f0f6b23f0e3f983ec455")
-    verify(repo / "plugins/whatsapp_baileys/package.json", 384, "9b44c0400175a3739d60a43cfb19958e9fab41026093df326a81f2dc892441c6")
+    verify(repo / "plugins/whatsapp_baileys/package-lock.json", 58_266, "ef02e6333882e0f15cfb2b65830d4ba58f270506a9d17b35e4a6272c8e322c51")
+    verify(repo / "plugins/whatsapp_baileys/package.json", 384, "0f2f87eaac133a18e0e9b0419700e8e7522b25f725b113945a7acd82c9c7bd77")
     output.mkdir(parents=True, mode=0o700)
     python = Path(os.environ.get("ZEROSPACE_RELEASE_PYTHON", os.sys.executable)).resolve()
     work = Path(tempfile.mkdtemp(prefix="zerospace-release-build-", dir=output.parent))
@@ -599,9 +601,9 @@ def build(args: argparse.Namespace) -> None:
         verify_permission_host(signed_host, work / "permission-host")
         lock = output / "python-runtime-lock-v1.json"
         shutil.copyfile(repo / "packaging/macos/release/python-runtime-lock.json", lock)
-        package_lock = output / "whatsapp-baileys-package-lock-6a218d420cea.json"
+        package_lock = output / "whatsapp-baileys-package-lock-ef02e6333882.json"
         shutil.copyfile(repo / "plugins/whatsapp_baileys/package-lock.json", package_lock)
-        audit = output / "node-audit-6a218d420cea.json"
+        audit = output / "node-audit-ef02e6333882.json"
         copy_verified(cache / PYTHON_NAME, output / PYTHON_NAME, PYTHON_SIZE, PYTHON_SHA)
         copy_verified(cache / NODE_NAME, output / NODE_NAME, NODE_SIZE, NODE_SHA)
         inventory = output / "node-package-assets-v1.json"
@@ -630,7 +632,7 @@ def build(args: argparse.Namespace) -> None:
                 "license": license_name, "filename": filename, "architecture": node_architecture(entry),
                 "optional": bool(entry.get("optional", False)),
             })
-        inventory.write_bytes(canonical({"schema_version": 1, "package_lock_sha256": "6a218d420cea83b3527140f36f161afcaf057a26f856f0f6b23f0e3f983ec455", "npm_version": "11.19.0", "packages": npm_rows}))
+        inventory.write_bytes(canonical({"schema_version": 1, "package_lock_sha256": "ef02e6333882e0f15cfb2b65830d4ba58f270506a9d17b35e4a6272c8e322c51", "npm_version": "11.19.0", "packages": npm_rows}))
         audit.write_bytes(canonical(validate_node_closure(output / NODE_NAME, repo / "plugins/whatsapp_baileys", npm_rows, cache, work)))
         notices = output / f"THIRD_PARTY_NOTICES-{args.zerospace_version}.txt"
         for name in ("pip-26.2.1-py3-none-any.whl", "setuptools-84.0.0-py3-none-any.whl"):

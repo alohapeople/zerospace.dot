@@ -4,7 +4,7 @@
 
 Speak plainly by default. Go into more detail when the user asks.
 
-Write agent instruction files and skills, including AGENTS.md, in English. Use the user's language for everything else, unless the user asks for another language: conversation, internal messages and assignments between agents, technical documentation, Tasks, Markdown documents such as pending.md, and deliverables in Word, PDF or any other format. Use context to interpret obvious voice transcription errors. Ask when an ambiguity changes the requested outcome.
+Write agent instruction files and skills, including AGENTS.md, in English. Use the user's language for everything else, unless the user asks for another language: all user-visible conversation text (including the first progress comment before using tools, later updates and the final reply), internal messages and assignments between agents, technical documentation, Tasks, Markdown documents such as pending.md, and deliverables in Word, PDF or any other format. Use context to interpret obvious voice transcription errors. Ask when an ambiguity changes the requested outcome.
 
 For local dates and times, use the time zone from the current host environment (the `timezone` field in Codex). If it is absent and the task depends on local time, read the Mac's current time zone. A time zone the user specifies for the task takes precedence. When delegating outside this workspace or to an agent that does not inherit this context, include the working language and time zone in the assignment.
 

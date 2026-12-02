@@ -1339,15 +1339,12 @@ def require_replaceable_tree_idle(root: Path, *, legacy: bool, extra_roots=(),
     if not allow_managed and not update_swap:
         fail(code, component="process", phase="swap")
     processes = []
+    native = lifetime_module()
     for pid in sorted(foreign):
-        name = "unknown"
         try:
-            result = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "comm="], capture_output=True,
-                                    text=True, timeout=remaining(1), check=False)
-            if result.returncode == 0:
-                name = Path(result.stdout.strip()).name[:80]
-        except (OSError, subprocess.SubprocessError):
-            pass
+            name = Path(native.process_identity(pid)["executable"]).name[:80]
+        except (OSError, native.NativeProtocolError):
+            name = "unknown"
         processes.append({"pid": pid, "name": name})
     fail("UPDATE_BLOCKED_TREE_IN_USE", component="process", phase="preflight" if allow_managed else "swap",
          detail="Close the programs using ZeroSpace: " + ", ".join(p["name"] for p in processes),
