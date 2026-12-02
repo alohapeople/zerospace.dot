@@ -345,12 +345,17 @@ def in_receipt_worker():
     return os.environ.get("ZEROSPACE_RECEIPT_WORKER") == "1" and os.getpgrp() == os.getpid()
 
 
-def receipt_command(command, deadline):
-    """Bound one local CLI invocation, including its private reader, without affecting other references."""
+def receipt_command(command, deadline=None):
+    """Own one local CLI invocation and its process group through completion or cancellation."""
     child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                              start_new_session=True, env={**os.environ, "ZEROSPACE_RECEIPT_WORKER": "1"})
+    previous = None
+    def interrupt(signum, frame):
+        raise SystemExit(128 + signum)
     try:
-        out, _ = child.communicate(timeout=max(0.001, deadline - time.monotonic()))
+        if threading.current_thread() is threading.main_thread() and signal.getsignal(signal.SIGTERM) == signal.SIG_DFL:
+            previous = signal.signal(signal.SIGTERM, interrupt)
+        out, _ = child.communicate(timeout=None if deadline is None else max(0.001, deadline - time.monotonic()))
         return subprocess.CompletedProcess(command, child.returncode, out, b"")
     except BaseException:
         # The new session belongs to this invocation. A stopped worker cannot ignore SIGKILL.
@@ -361,6 +366,9 @@ def receipt_command(command, deadline):
         child.stdout.close()
         child.wait(timeout=0.2)
         raise
+    finally:
+        if previous is not None:
+            signal.signal(signal.SIGTERM, previous)
 
 
 def run_child(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[bytes]:

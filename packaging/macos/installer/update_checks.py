@@ -4,8 +4,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
-from pathlib import Path
 import time
 import tomllib
 import urllib.request
@@ -34,20 +32,12 @@ def desired(root):
         gateway = (root/'state/model-gateway/launch.json').exists()
     except ValueError:
         fail('preflight_failed', component='model-gateway', phase='preflight', detail='configuration invalid')
-    try:
-        claude = tomllib.loads((root/'config/zero.toml').read_text()).get('claude', {}).get('enabled', False)
-        if type(claude) is not bool:
-            raise ValueError('invalid enabled setting')
-    except FileNotFoundError:
-        claude = False
-    except ValueError:
-        fail('preflight_failed', component='claude', phase='preflight', detail='configuration invalid')
     # Match the existing installer fixture contract; real installations always
     # run Automation, including when every optional channel is disabled.
     automation = imessage or whatsapp or not (
         _test_mode() and os.environ.get('ZEROSPACE_TEST_NO_AUTOMATION_SERVICE') == '1')
     return {'automation': automation, 'imessage': imessage, 'whatsapp': whatsapp,
-            'gateway': gateway, 'claude': claude,
+            'gateway': gateway,
             'keep_awake': _keep_awake_path(test_mode=_test_mode()).exists()}
 
 
@@ -118,21 +108,6 @@ def observe(root, wanted, *, clock=time.time):
             row('catalog', bool(models.get('data')) and models.get('object') == 'list', 'catalog_unpublished')
         except Exception:
             row('gateway', None, 'gateway_unhealthy')
-    if wanted['claude']:
-        try:
-            result = subprocess.run([str(root/'app/venv/bin/python'), '-B', '-I', '-c',
-                'import json,sys;from pathlib import Path;from zerospace_messaging.doctor import claude_status;'
-                's=claude_status(Path(sys.argv[1]),probe=False);'
-                'print(json.dumps({"ready":bool(s.get("installed") and s.get("relay_available") and s.get("relay_info")),'
-                '"sessions_ready":bool(s.get("sessions") and all(x.get("alive") for x in s["sessions"].values())),'
-                '"quota_available":not any(x.get("quota_exhausted") for x in s.get("sessions",{}).values())}))',
-                str(root)], capture_output=True, timeout=6)
-            observation = json.loads(result.stdout) if result.returncode == 0 else {}
-            row('claude', observation.get('ready'), 'claude_host_unavailable')
-            row('claude_sessions', observation.get('sessions_ready'), 'claude_sessions_unavailable', advisory=True)
-            row('claude_quota', observation.get('quota_available'), 'claude_quota_exhausted', advisory=True)
-        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
-            row('claude', None, 'probe_timeout')
     if wanted['keep_awake']:
         check = _keep_awake_check(_launchagent_dir(_test_mode()), _test_mode())
         row('keep_awake', check['status'] == 'pass', 'keep_awake_unavailable')

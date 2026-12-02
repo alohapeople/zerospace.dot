@@ -1596,11 +1596,6 @@ def _finish_install(root, result, *, providers=None, audio_locale=None, logger=N
     if "mail_classifier" not in result:
         from .mail_model import ensure
         result["mail_classifier"] = ensure(root, enabled=not _test_mode())
-    if (root / "state/claude-host/host.json").exists():
-        try:
-            result["skills"] = channel_admin.installed_imessage_control(root, "skills-reconcile")
-        except Exception as exc:
-            result["skills"] = {"ok": False, "code": "SKILLS_RECONCILE_FAILED", "exception_type": type(exc).__name__}
     # Resolve the model connector before allowing a new Zero to start.
     gateway = _prepare_model_gateway(root)
     if gateway is not None:
@@ -1692,14 +1687,9 @@ def _prepare_providers(root: Path, providers: list[str] | None = None, audio_loc
             existing = ((workspace_project._state(root) / "project.json").exists()
                         or (root / "state/claude-host/host.json").exists() or "routing" in route_config)
             selection = {"schema_version": 1, "providers": providers, "initial_route": not existing, "hosts": {}}
-        if providers is not None:
-            if (not providers or any(p not in {"codex", "claude"} for p in providers)
-                    or len(set(providers)) != len(providers)):
-                raise ValueError
-            selection["providers"] = providers
-        chosen = selection["providers"]
-        if not chosen:
+        if providers is not None and providers != ["codex"]:
             raise ValueError
+        chosen = selection["providers"] = ["codex"]
         # A route chosen after setup began belongs to the user. A retry cannot replace it.
         if (root / "state/host-route-history.jsonl").exists():
             selection["initial_route"] = False
@@ -1716,20 +1706,15 @@ def _prepare_providers(root: Path, providers: list[str] | None = None, audio_loc
                 continue
             if shared.get("status") != "READY":
                 hosts[host] = {"status": "PENDING", "reason": shared.get("reason", "workspace_not_ready")}
-            elif host == "codex":
+            else:
                 hosts[host] = (_prepare_codex(root, audio_locale, gateway=gateway, progress=progress)
                                if gateway is not None or progress is not None else _prepare_codex(root, audio_locale))
-            else:
-                def capture(ok, data, code=None):
-                    hosts["claude"] = {**data, "status": data.get("status", "PENDING") if ok else "PENDING"}
-                    return 0 if ok else 34
-                _add_host("claude", root, capture)
         selection["hosts"] = hosts
         atomic_write_json(path, selection)
         details = {**shared, **hosts.get("codex", {})}
         if "instructions" in shared:
             details["instructions"] = shared["instructions"]
-        ready = [p for p in ("codex", "claude") if hosts.get(p, {}).get("status") == "READY"]
+        ready = [p for p in chosen if hosts.get(p, {}).get("status") == "READY"]
         if selection.get("initial_route") and ready:
             outcome = channel_admin.installed_imessage_control(root, "doctor-route", overrides={"to": ready[0], "initial": True}, timeout=120)
             if outcome.get("status") in {"SWITCHED", "UNCHANGED", "PRESERVED"}:
@@ -1865,29 +1850,28 @@ def _pending_status(root, sender, reference, data):
 
 def _internal_command(args, root: Path, sender: str, emit) -> int:
     """Internal channel: send (request, then --confirm), status of an IN- reference and read. Identity is attested natively, never declared."""
-    def bounded(operation, fields):
+    def receipt(operation, fields):
         reference = fields["reference"]
         try:
             return channel_admin.installed_imessage_control(root, operation,
-                overrides={**fields, "deadline": args.message_deadline},
-                timeout=max(0.001, args.message_deadline - time.monotonic()))
+                overrides=fields, timeout=None)
         except InstallerError as exc:
             cause = (exc.diagnostic or {}).get("cause")
-            if cause not in {"timeout", "child_exit", "invalid_json", "invalid_response", "output_limit", "process_unavailable"}:
+            if cause not in {"child_exit", "invalid_json", "invalid_response", "output_limit", "process_unavailable"}:
                 raise
             next_action = ("Repeat preparation with the same reference." if operation == "internal-send"
                            else "Delivery unconfirmed. Check the same reference.")
-            return {"ok": False, "reference": reference, "error_code": "message_timeout" if cause == "timeout" else "receipt_worker_unavailable", "next": next_action}
+            return {"ok": False, "reference": reference, "error_code": "receipt_worker_unavailable", "next": next_action}
 
     if args.messaging_component == "conversations":
-        data = channel_admin.installed_imessage_control(root, "internal-conversations", overrides={
+        data = channel_admin.installed_imessage_control(root, "internal-conversations", timeout=None, overrides={
             "host": args.host, "cursor": args.cursor, "limit": args.limit, "archived": args.archived})
     elif args.messaging_component == "read":
-        data = channel_admin.installed_imessage_control(root, "internal-read", overrides={"to": args.to, "turn": args.turn, "parent": args.parent, **({"cursor": args.cursor} if args.cursor else {})})
+        data = channel_admin.installed_imessage_control(root, "internal-read", timeout=None, overrides={"to": args.to, "turn": args.turn, "parent": args.parent, **({"cursor": args.cursor} if args.cursor else {})})
     elif args.messaging_component == "status":
-        data = bounded("internal-status", {"reference": args.reference})
+        data = receipt("internal-status", {"reference": args.reference})
     elif getattr(args, "confirm", None) is not None:
-        data = bounded("internal-confirm", {"reference": args.confirm})
+        data = receipt("internal-confirm", {"reference": args.confirm})
         if data.get("to") == "dot" and data.get("state") in {"ready", "received", "uncertain", "sending"}:
             data = channel_admin.installed_imessage_control(root, "dot-deliver", timeout=160,
                                                           overrides={"reference": args.confirm})
@@ -1895,7 +1879,7 @@ def _internal_command(args, root: Path, sender: str, emit) -> int:
         reference = args.reference or ("IN-" + uuid4().hex[:12])
         if not reference.startswith("IN-"):
             reference = "IN-" + reference
-        data = bounded("internal-send", {
+        data = receipt("internal-send", {
             "sender": sender, "to": args.to, "reference": reference, "attachments": args.attachment,
             **({"message_file": str(args.message_file)} if args.message_file is not None else {"message": args.message}),
             **({"notify": args.notify == "true"} if args.notify else {}),
@@ -1945,71 +1929,18 @@ def _prepare_codex(root: Path, audio_locale: str | None = None, *, gateway=None,
 
 
 def _add_host(host: str, root: Path, emit) -> int:
-    """zerospace doctor add-host claude|codex: prepare that host. The product does the work; the installer runs it."""
-    from . import claude_agent, workspace_project
-    if host == "codex":
-        project = workspace_project._state(root) / "project.json"
-        try:
-            record = _read_json_object(project) if project.is_file() else {}
-            needs_gateway = workspace_project.needs_gateway_for_preparation(record)
-        except (OSError, ValueError):
-            needs_gateway = False
-        gateway = _prepare_model_gateway(root) if needs_gateway else None
-        data = _prepare_codex(root, gateway=gateway) if gateway is not None else _prepare_codex(root)
-        return emit(data.get("status") == "READY", data)
+    from . import workspace_project
+    if host != "codex":
+        return emit(False, {"status": "PENDING", "reason": "CLAUDE_HOST_NOT_OFFERED"})
+    project = workspace_project._state(root) / "project.json"
     try:
-        folder = workspace_project.target(_test_mode())
-    except workspace_project.Pending as exc:
-        return emit(False, {"status": "PENDING", "reason": exc.reason})
-    if folder is None:
-        return emit(False, {"status": "PENDING", "reason": "workspace_not_requested"}, "workspace_not_requested")
-    python = root / "app/venv/bin/python"
-    command = [str(python), "-B", "-I", "-m", "zerospace_claude.setup", "--root", str(root), "--workspace", str(folder),
-               "--python", str(python)]
-    if _test_mode():
-        command += ["--test-suffix", workspace_project.visible_names(folder, True)[1].removeprefix("🌑 Zero "),
-                    "--screen-prefix", "zs-test-"]   # a test installation never uses the production screens
-    try:
-        done = subprocess.run(command, capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL)
-        lines = [line for line in (done.stdout or "").splitlines() if line.strip()]
-        data = json.loads(lines[-1])
-        if not isinstance(data, dict):
-            raise ValueError
-    except subprocess.TimeoutExpired:
-        return emit(False, {"status": "PENDING", "reason": "claude_setup_timeout"})
-    except (OSError, ValueError, IndexError):
-        return emit(False, {"status": "PENDING", "reason": "claude_setup_unreadable"})
-    if data.get("status") != "READY":
-        if data.get("reason") in {"claude_login_required", "claude_login_unverified"}:
-            import shlex
-            record = _read_json_object(root / "state/claude-host/setup.json")
-            binary = record.get("binary")
-            if isinstance(binary, str) and Path(binary).is_absolute():
-                path = root / "state/claude-host/sign-in.command"
-                doctor = [root / "toolchain/python/bin/python3.13", "-B", "-I", "-s", "-E",
-                          root / "app/zerospace_installer.pyz", "cli", "--root-internal", root,
-                          "doctor", "add-host", "claude", "--json"]
-                script = ("#!/bin/sh\n" + shlex.quote(binary) + " auth login || exit 1\n"
-                          + " ".join(shlex.quote(str(part)) for part in doctor) + "\n")
-                fd, temporary = tempfile.mkstemp(prefix=".sign-in.", dir=path.parent)
-                try:
-                    with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                        os.fchmod(stream.fileno(), 0o700)
-                        stream.write(script)
-                        stream.flush()
-                        os.fsync(stream.fileno())
-                    os.replace(temporary, path)
-                finally:
-                    Path(temporary).unlink(missing_ok=True)
-                data["action_path"] = str(path)
-        return emit(False, data)
-    prefix = os.environ.get("ZEROSPACE_TEST_LABEL_PREFIX", "") if _test_mode() else ""
-    try:
-        data["agent"] = str(claude_agent.install(root, directory=_launchagent_dir(_test_mode()), home=Path.home(), prefix=prefix))
-    except (RuntimeError, OSError) as exc:
-        data["reason"] = str(exc) if isinstance(exc, RuntimeError) else "claude_agent_not_installed"
-        return emit(False, data)
-    return emit(True, data)
+        record = _read_json_object(project) if project.is_file() else {}
+        needs_gateway = workspace_project.needs_gateway_for_preparation(record)
+    except (OSError, ValueError):
+        needs_gateway = False
+    gateway = _prepare_model_gateway(root) if needs_gateway else None
+    data = _prepare_codex(root, gateway=gateway) if gateway is not None else _prepare_codex(root)
+    return emit(data.get("status") == "READY", data)
 
 
 def _doctor_command(args, root: Path) -> int:
@@ -2891,8 +2822,7 @@ def run_cli(argv: list[str]) -> int:
         return _run_cli(argv)
 
 
-def _run_cli(argv: list[str], *, chat_send: bool = False, message_deadline=None) -> int:
-    message_deadline = message_deadline or time.monotonic() + 4.5  # Leave headroom for interpreter startup and response output.
+def _run_cli(argv: list[str], *, chat_send: bool = False) -> int:
     parser = argparse.ArgumentParser(prog="zerospace", allow_abbrev=False)
     parser.add_argument("--root-internal", help=argparse.SUPPRESS)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -2937,9 +2867,9 @@ def _run_cli(argv: list[str], *, chat_send: bool = False, message_deadline=None)
             child.add_argument("--expected-manifest-sha256")
             child.add_argument("--delay-seconds", type=_nonnegative_seconds, default=0)
         if operation == "route":
-            child.add_argument("--to", choices=("claude", "codex"), required=True)
+            child.add_argument("--to", choices=("codex",), required=True)
         if operation == "add-host":
-            child.add_argument("host", choices=("claude", "codex"))
+            child.add_argument("host", choices=("codex",))
     check_parser = subparsers.add_parser("check", allow_abbrev=False)
     check_parser.add_argument("--source")
     check_parser.add_argument("--expected-manifest-sha256")
@@ -3090,7 +3020,6 @@ def _run_cli(argv: list[str], *, chat_send: bool = False, message_deadline=None)
             destination.add_argument("--to")
             destination.add_argument("--chat")
     args = parser.parse_args(argv)
-    args.message_deadline = message_deadline
     if args.command == "messaging" and args.messaging_component in {"send", "status", "read", "conversations"}:
         _check_messaging_arguments(args)
     test_mode = _test_mode()

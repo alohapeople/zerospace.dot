@@ -45,13 +45,6 @@ def _present(path: Path) -> bool:
     return path.exists() or path.is_symlink()
 
 
-def _claude_agents_directory() -> Path:
-    directory = Path.home() / "Library/LaunchAgents"
-    if os.environ.get("ZEROSPACE_INSTALL_TEST_MODE") == "1" and os.environ.get("ZEROSPACE_TEST_LAUNCH_AGENTS_DIR"):
-        directory = Path(os.environ["ZEROSPACE_TEST_LAUNCH_AGENTS_DIR"])
-    return directory
-
-
 def _removal_paths(root: Path, tx: str, role: str) -> tuple[Path, Path, str]:
     from .app_host import native_bundle, job_role, keep_awake_label
     if role == "APP":
@@ -1329,16 +1322,8 @@ class Transaction:
             fail('transaction_failed', component='model-gateway', phase=operation, detail=str(exc))
 
     def _resume_paused_hosts(self) -> None:
-        """Try both independent hosts even when the first resume fails."""
-        from .claude_agent import PAUSE_MARKER, resume as resume_claude_host
+        """Try both independent services even when the first resume fails."""
         errors = []
-        marker = self.root / "state/claude-host" / PAUSE_MARKER
-        if self.payload.get("previous_pair") is not None and (marker.exists() or marker.is_symlink()):
-            try:
-                if not resume_claude_host(self.root):
-                    fail("transaction_failed", component="claude-host", phase="resume")
-            except BaseException as exc:
-                errors.append(exc)
         if (self.root / "state/model-gateway/paused-for-update.json").exists():
             try:
                 Transaction._gateway_maintenance(self, 'resume')
@@ -1355,20 +1340,12 @@ class Transaction:
         if errors:
             raise errors[0]
 
-    def _stop_native(self, *, list_present, stop_label, independent=True) -> None:
+    def _stop_native(self, *, list_present, stop_label) -> None:
         from .app_host import job_role, SERVICE_STOP_ORDER
         if current_lock(self.parent, mode="EX") is None or list_present is None:
             fail("NATIVE_OWNER_UNCERTAIN", component="lock", phase="stop")
         if self.logger is not None:
             self.logger.emit('services', 'drain', labels=self.payload['managed_labels'])
-        from .claude_agent import PAUSE_MARKER, pause as pause_claude_host
-        if independent and self.payload.get("operation") in {"product", "host_product"} and self.payload["previous_pair"] is not None:
-            test = os.environ.get("ZEROSPACE_INSTALL_TEST_MODE") == "1"
-            paused = pause_claude_host(self.root, directory=_claude_agents_directory(),
-                                      prefix=os.environ.get("ZEROSPACE_TEST_LABEL_PREFIX", "") if test else "",
-                                      timeout=NATIVE_STOP_TIMEOUT_SECONDS)
-            if paused is not True and (self.root / "state/claude-host" / PAUSE_MARKER).exists():
-                fail("transaction_failed", component="claude-host", phase="pause")
         deadline = time.monotonic() + NATIVE_GROUP_STOP_SECONDS
         present = set(list_present(max(0.0, deadline-time.monotonic())))
         # Conversion cannot manufacture CLEAN for legacy workers.

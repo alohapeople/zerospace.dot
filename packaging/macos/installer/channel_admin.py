@@ -1906,8 +1906,8 @@ def installed_imessage_control(root: Path, operation: str, *, timeout: float | N
             if context.root != root.resolve(strict=True):
                 raise native.NativeProtocolError("native_control_root_mismatch")
             result = native.run_child(command, context=context, timeout=timeout, max_stdout=limit)
-        elif operation in {"internal-confirm", "internal-send", "internal-status"} and "deadline" in arguments.get("overrides", {}):
-            result = native.receipt_command(command, arguments["overrides"]["deadline"])
+        elif operation in {"internal-conversations", "internal-read", "internal-confirm", "internal-send", "internal-status", "message-send"}:
+            result = native.receipt_command(command)
         else:
             result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
                                     timeout=max(0.001, timeout) if timeout is not None else None, check=False)

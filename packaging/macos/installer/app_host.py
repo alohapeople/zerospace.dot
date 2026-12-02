@@ -1293,16 +1293,6 @@ def require_replaceable_tree_idle(root: Path, *, legacy: bool, extra_roots=(),
                         managed.add(identity["pid"])
                 except (OSError, KeyError, ValueError, native.NativeProtocolError):
                     pass
-        # Reuse the Claude host's identity inventory, including its MCP
-        # children. A failed inventory grants no managed-process exemption.
-        try:
-            from .claude_agent import _owned_processes
-            def probe(args, **kwargs):
-                kwargs["timeout"] = remaining(kwargs["timeout"])
-                return subprocess.run(args, **kwargs)
-            managed.update(_owned_processes(root, probe))
-        except (OSError, KeyError, ValueError, RuntimeError, subprocess.SubprocessError):
-            pass
         # The gateway's own PID is accepted only with its exact managed Node
         # executable. Its pause path performs the stronger launchd check.
         try:
@@ -2008,7 +1998,6 @@ def probe_required_paths(root: Path, *, operation: str = "required", attachment:
 
 def run_entry(argv: list[str] | None = None) -> int:
     """Zipapp entry: attach and borrow before importing the operational CLI."""
-    message_deadline = time.monotonic() + 4.5
     arguments = list(sys.argv[1:] if argv is None else argv)
     native = lifetime_module()
     from .errors import InstallerError, fail
@@ -2071,7 +2060,7 @@ def run_entry(argv: list[str] | None = None) -> int:
             from .cli import _run_cli
             os.umask(0o077)
             operation = ["send"] if arguments[0] == "chat-send" else []
-            return _run_cli(["--root-internal", arguments[1], "messaging", *operation, *arguments[2:]], chat_send=True, message_deadline=message_deadline)
+            return _run_cli(["--root-internal", arguments[1], "messaging", *operation, *arguments[2:]], chat_send=True)
         return native.run_attached(invoke)
     except (native.NativeProtocolError, native.NativeCleanupUnconfirmed):
         # Preserve already emitted public bytes; cleanup is an independent failure.

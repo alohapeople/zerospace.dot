@@ -69,10 +69,10 @@ def _reconcile(root, action='start', service=None, operation_id=None):
     callbacks = services(root)
     desired = cli._target_labels(root, test_mode=test)
     managed = cli._managed_labels(test_mode=test)
-    if service is not None and service not in {'supervisor', 'automation', 'imessage', 'whatsapp', 'gateway', 'claude', 'keep_awake'}:
+    if service is not None and service not in {'supervisor', 'automation', 'imessage', 'whatsapp', 'gateway', 'keep_awake'}:
         fail('USAGE', component='service', phase='parse')
     from .supervisor import available, HOST_LABEL
-    if service in {'gateway', 'claude', 'keep_awake'}:
+    if service in {'gateway', 'keep_awake'}:
         managed, desired = [], []
     elif service:
         roles = {'supervisor': {'mail'}, 'automation': {'mail'}, 'imessage': {'imessage'},
@@ -103,7 +103,7 @@ def _reconcile(root, action='start', service=None, operation_id=None):
             tx._gateway_maintenance('preflight')
         if service is None or managed:
             # Reuse bounded draining and owned-process checks for the group.
-            tx._stop_native(list_present=callbacks['list_present'], stop_label=callbacks['stop_label'], independent=False)
+            tx._stop_native(list_present=callbacks['list_present'], stop_label=callbacks['stop_label'])
         _independent(root, tx, service, 'stop')
         operations[operation_id]['phase'] = 'stopped'
         state['service_operations'] = operations
@@ -138,7 +138,7 @@ def _independent(root, transaction, service, operation):
     """Use each independent host's existing manager without affecting others."""
     if service is None:
         errors = []
-        for name in ('gateway', 'claude', 'keep_awake'):
+        for name in ('gateway', 'keep_awake'):
             try:
                 _independent(root, transaction, name, operation)
             except Exception as exc:
@@ -147,9 +147,8 @@ def _independent(root, transaction, service, operation):
             raise errors[0]
         return
     from .update_checks import desired, keep_awake
-    from . import cli, claude_agent
     wanted = desired(root)
-    if service in (None, 'gateway') and wanted['gateway']:
+    if service == 'gateway' and wanted['gateway']:
         marker = root/'state/model-gateway/paused-for-update.json'
         if marker.exists():
             transaction.transaction_id = recovery._private(root, marker)['transaction_id']
@@ -162,21 +161,7 @@ def _independent(root, transaction, service, operation):
                 str(root)], capture_output=True, timeout=30)
             if result.returncode:
                 fail('preflight_failed', component='gateway', phase='resume', detail='service_unusable')
-    if service in (None, 'claude') and wanted['claude']:
-        plist, label = claude_agent._configured_agent()
-        if operation == 'stop':
-            if not claude_agent.pause(root, directory=plist.parent, prefix=label.removesuffix(claude_agent.LABEL)):
-                fail('NATIVE_CLEANUP_UNCONFIRMED', component='claude', phase='stop')
-        elif (root/'state/claude-host'/claude_agent.PAUSE_MARKER).exists():
-            if not claude_agent.resume(root):
-                fail('NATIVE_OWNER_UNCERTAIN', component='claude', phase='resume')
-        elif claude_agent._launchctl(['print', f'gui/{os.getuid()}/{label}']) == claude_agent.NOT_LOADED:
-            if (plist.read_bytes() != claude_agent.render(root, home=Path.home(), prefix=label.removesuffix(claude_agent.LABEL))
-                    or claude_agent._owned_processes(root, subprocess.run)):
-                fail('NATIVE_OWNER_UNCERTAIN', component='claude', phase='resume')
-            if claude_agent._launchctl(['bootstrap', f'gui/{os.getuid()}', str(plist)]):
-                fail('preflight_failed', component='claude', phase='resume', detail='service_unusable')
-    if service in (None, 'keep_awake') and wanted['keep_awake']:
+    if service == 'keep_awake' and wanted['keep_awake']:
         keep_awake(root, operation, enabled=True)
 
 
@@ -273,7 +258,7 @@ def execute(root, action, *, service_action=None, service=None, operation_id=Non
     from .app_host import installed_pair
     from . import cli
     from .update_checks import observe, desired, verify
-    if service is not None and service not in {'supervisor', 'automation', 'imessage', 'whatsapp', 'gateway', 'claude', 'keep_awake'}:
+    if service is not None and service not in {'supervisor', 'automation', 'imessage', 'whatsapp', 'gateway', 'keep_awake'}:
         fail('USAGE', component='service', phase='parse')
     if action == 'status':
         return status(root)
