@@ -192,17 +192,10 @@ def install_task_launcher_symlink(skill_path: Path, root: Path) -> None:
     _sync(skill_path / "scripts")
 
 
-def inventory(path: Path, spec: SkillSpec = TASK, *, legacy: bool = False, installed_root: Path | None = None,
-              retired_launcher: Path | None = None, previous_task: bool = False) -> dict[str, str]:
+def _skill_entries(path: Path, spec: SkillSpec, installed_root: Path | None, retired_launcher: Path | None):
     safe_path(path)
     if not path.is_dir():
         fail("asset_missing", component="skill", phase="verify")
-    files = (
-        PREVIOUS_TASK_FILES if previous_task and spec == TASK
-        else LEGACY_TASK_FILES if legacy and spec == TASK
-        else LEGACY_MESSAGING_FILES if legacy and spec == MESSAGING
-        else spec.files
-    )
     entries = list(path.rglob("*"))
     launcher = _authorized_task_launcher(path, spec, installed_root, retired_launcher=retired_launcher)
     for item in entries:
@@ -211,10 +204,21 @@ def inventory(path: Path, spec: SkillSpec = TASK, *, legacy: bool = False, insta
                 fail("path_invalid", component="skill", phase="verify")
         elif not (item.is_dir() or item.is_file()):
             fail("path_invalid", component="skill", phase="verify")
-    if {p.relative_to(path).as_posix() for p in entries if p.is_file() or
-            (launcher is not None and p == path / "scripts/zerospace-task")} != set(files):
-        fail("preflight_failed", component="skill", phase="verify", detail="skill_inventory_invalid")
-    if {p.relative_to(path).as_posix() for p in entries if p.is_dir()} != _expected_directories(files):
+    names = {p.relative_to(path).as_posix() for p in entries if p.is_file() or p.is_symlink()}
+    directories = {p.relative_to(path).as_posix() for p in entries if p.is_dir()}
+    return names, directories, launcher
+
+
+def inventory(path: Path, spec: SkillSpec = TASK, *, legacy: bool = False, installed_root: Path | None = None,
+              retired_launcher: Path | None = None, previous_task: bool = False) -> dict[str, str]:
+    files = (
+        PREVIOUS_TASK_FILES if previous_task and spec == TASK
+        else LEGACY_TASK_FILES if legacy and spec == TASK
+        else LEGACY_MESSAGING_FILES if legacy and spec == MESSAGING
+        else spec.files
+    )
+    names, directories, launcher = _skill_entries(path, spec, installed_root, retired_launcher)
+    if names != set(files) or directories != _expected_directories(files):
         fail("preflight_failed", component="skill", phase="verify", detail="skill_inventory_invalid")
     return {name: sha256_file(launcher if launcher is not None and name == "scripts/zerospace-task" else path / name)
             for name in files}
@@ -393,12 +397,16 @@ def _descriptor_inventory(path: Path, value: dict, spec: SkillSpec, *, installed
 
 
 def _verify_previous(value: dict, canonical: Path, spec: SkillSpec, installed_root: Path,
-                     candidate: dict | None = None) -> None:
+                     candidate: dict | None = None, replacing: Path | None = None) -> None:
     if not validate_descriptor(value, spec, allow_legacy=True):
         fail("installed_metadata_invalid", component="skill", phase="preflight")
     old_target = Path(value["destination"])
     safe_path(old_target)
     for path in (canonical, old_target):
+        # prepare_all checks the inventory of the exact managed destination
+        # before replacing it. Retired and relocated copies still need a match.
+        if path == old_target == replacing:
+            continue
         if path == old_target and not path.exists():
             continue
         try:
@@ -426,29 +434,29 @@ def prepare_all(source_root: Path, root: Path, stage_root: Path, previous: dict 
         source = source_root / spec.name
         normalize(source, spec)
         expected = inventory(source, spec)
+        target = destination(spec)
         previous_value = previous.get(spec.metadata_key) if previous else None
         if previous_value:
-            _verify_previous(previous_value, root / "app" / spec.relative, spec, root, expected)
-        target = destination(spec)
+            _verify_previous(previous_value, root / "app" / spec.relative, spec, root, expected, replacing=target)
         targets[spec.metadata_key] = target
         ancestor = next(path for path in (target.parent, *target.parents) if path.exists())
         if ancestor.stat().st_dev != stage_root.parent.stat().st_dev:
             fail("path_invalid", component="skill", phase="preflight", detail="skill_cross_device_unsupported")
-        previous_value = previous.get(spec.metadata_key) if previous else None
         if target.exists():
-            old_files = previous_value.get("files") if previous_value and Path(previous_value["destination"]) == target else None
-            try:
+            managed = previous_value is not None and Path(previous_value["destination"]) == target
+            if managed:
+                # The receipt owns these paths even when their contents changed
+                # or a file was deleted. Never discard unrecognized additions.
+                names, directories, _ = _skill_entries(target, spec, root, retired_launcher)
+                owned = tuple(previous_value["files"])
+                managed = names <= set(owned) and directories <= _expected_directories(owned)
+            if not managed:
                 actual = inventory(target, spec, installed_root=root, retired_launcher=retired_launcher)
-            except InstallerError:
-                if old_files is None:
-                    raise
-                actual = _descriptor_inventory(target, previous_value, spec, installed_root=root, allow_legacy=True)
-            if actual != expected and actual != old_files:
-                fail("preflight_failed", component="skill", phase="preflight", detail="skill_conflict")
-            if retired_launcher is not None and actual == expected:
-                # Recognized reinstall reuses the matching USER copy, including
-                # the dangling Task link which C1 rematerializes at its target.
-                continue
+                if actual != expected:
+                    fail("preflight_failed", component="skill", phase="preflight", detail="skill_conflict")
+                if retired_launcher is not None:
+                    # A recognized reinstall rematerializes the Task link target.
+                    continue
         staged = stage_root / spec.name
         shutil.copytree(source, staged)
         normalize(staged, spec)

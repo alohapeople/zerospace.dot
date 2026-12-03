@@ -10,11 +10,13 @@ from pathlib import Path
 import re
 import signal
 import stat
+import subprocess
 import time
 
 from .metadata import atomic_write_json
 
 MAX_DOCUMENT = 65536
+PUBLIC_DESCRIPTOR = "https://raw.githubusercontent.com/alohapeople/zerospace.dot/main/downloads/version.json"
 MAX_NOTES = 8192
 TIMEOUT = 15
 SUCCESS_WAIT = 86400
@@ -135,19 +137,21 @@ def _deadline(seconds=None, *, error=None):
 def inspect_source(root):
     from .metadata import read_metadata
     try:
-        source = read_state(root)["source_ref"]
-        if source is None:
-            return {"status": "CHECK_NOT_CONFIGURED", "message": "no update source configured"}
         current = read_metadata(root)
-        with _deadline():
-            raw = read_descriptor(source, timeout=TIMEOUT, max_bytes=MAX_DOCUMENT)
-            announced = descriptor(json.loads(raw, object_pairs_hook=_object))
+        raw = subprocess.run(
+            ["/usr/bin/curl", "-q", "--fail", "--silent", "--proto", "=https",
+             "--max-time", str(TIMEOUT), "--max-filesize", str(MAX_DOCUMENT), PUBLIC_DESCRIPTOR],
+            capture_output=True, check=True, timeout=TIMEOUT + 1,
+        ).stdout
+        if len(raw) > MAX_DOCUMENT:
+            raise ValueError("descriptor_limit")
+        announced = descriptor(json.loads(raw.decode("utf-8"), object_pairs_hook=_object))
         status = compare({"version": current["zerospace_version"], **current}, announced)
         message = {"UP_TO_DATE": "up to date", "UPDATE_AVAILABLE": "update available: " + announced["release_id"],
                    "CURRENT_NEWER": "installed version is newer"}.get(status, status)
-        return {"status": status, "message": message, "release": announced["release_id"]}
-    except (OSError, ValueError, KeyError, TypeError):
-        return {"status": "CHECK_UNAVAILABLE", "message": "update source unavailable"}
+        return {"status": status, "message": message, "release": announced["release_id"], "source": PUBLIC_DESCRIPTOR}
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return {"status": "CHECK_UNAVAILABLE", "message": "update source unavailable", "source": PUBLIC_DESCRIPTOR}
 
 
 def check(root, request, current, *, transport=read_descriptor, clock=time.time):

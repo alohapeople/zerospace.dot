@@ -25,16 +25,16 @@ import uuid
 R96_DIRECTORIES = ("Inbox", "Outbox", "Tasks", "Artifacts", ".agents", ".agents/skills")  # what installations before the directory list was recorded already have
 DIRECTORIES = (*R96_DIRECTORIES, "Worktrees")  # a directory added here is created once in existing projects, never again
 ONBOARDING = ".onboarding.md"
-PREVIOUS_ONBOARDING = "ONBOARDING.md"
 TECHNICAL_GUIDES = (ONBOARDING, ".memory-import.md", ".create-zero-space.md", ".daily-review.md")
 MORNING_BRIEFING = ".morning-briefing.md"
-TEMPLATES = ("AGENTS.md", *TECHNICAL_GUIDES, MORNING_BRIEFING)
-ROLE_TEMPLATES = ("instructions/zero.md", "instructions/task-role.md")
+COMMON = ".instructions.md"
+TEMPLATES = (COMMON, *TECHNICAL_GUIDES, MORNING_BRIEFING)
+ROLE_TEMPLATES = (".zero.md", ".task-role.md")
 LANGUAGE_LINE = "The user's language is [{code}]."
 LOCK_WAIT = 120.0
 CALL_WAIT = 40.0
 TURN_WAIT = 180.0
-ONBOARDING_TURN = "👋 Zero"  # the one first message; AGENTS.md decides what Zero does with it
+ONBOARDING_TURN = "👋 Zero"  # the Zero role handles the first greeting
 
 
 class Pending(RuntimeError):
@@ -226,7 +226,7 @@ def _language(root, requested, recorded=None):
 
 
 def _desired(resources, language, names=TEMPLATES):
-    """Complete final content of both documents: the clean packaged template, plus for AGENTS.md the generated language
+    """Render the packaged instructions. Append the generated language
     line as its last line, exactly once. The line comes only from a validated selection, never from earlier document text."""
     desired = {}
     for name in names:
@@ -239,7 +239,7 @@ def _desired(resources, language, names=TEMPLATES):
             raise Pending("workspace_templates_missing") from None
         if (text or name not in TECHNICAL_GUIDES) and not text.endswith("\n"):
             text += "\n"
-        if name == "AGENTS.md":
+        if name == COMMON:
             text += LANGUAGE_LINE.format(code=language) + "\n"
         desired[name] = text.encode("utf-8")
     return desired
@@ -267,25 +267,8 @@ def _write_file(path, data, mode, *, exclusive=False):
             os.unlink(temporary)
 
 
-def _relocate_onboarding(workspace, before_write=None):
-    old, new = workspace / PREVIOUS_ONBOARDING, workspace / ONBOARDING
-    if not old.exists() and not old.is_symlink():
-        return
-    if old.is_symlink() or not old.is_file() or new.is_symlink() or (new.exists() and not old.samefile(new)):
-        raise Pending("onboarding_path_conflict")
-    if before_write:
-        before_write([ONBOARDING])
-    if not new.exists():
-        os.link(old, new)  # Exclusive. Both names identify the same file if interrupted here.
-    old.unlink()
-
-
 def _sync_instructions(root, workspace, resources, language, *, initial=False, before_write=None):
     """Seed the user's briefing once and back up system instructions before replacing them."""
-    directory = workspace / "instructions"
-    if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
-        raise Pending("workspace_conflict")
-    directory.mkdir(exist_ok=True)
     names = (*TEMPLATES, *ROLE_TEMPLATES)
     if not initial:
         names = tuple(name for name in names if name != MORNING_BRIEFING)
@@ -726,7 +709,7 @@ def _gateway_gate(root, record, gateway):
     if gateway:
         status = gateway.get("status")
         if status == "disabled":
-            return  # the explicit opt-out keeps direct Codex and the common AGENTS.md
+            return  # Direct Codex reads the hidden link to the shared instructions.
         if status in {"inactive", "conflict", "codex_absent", "prepared"} and not gateway.get("profile_routed"):
             raise Pending("codex_harness_unavailable")
         if state is None:
@@ -852,6 +835,7 @@ def prepare(root, workspace, resources, *, test, rpc=None, control=None, lease_r
             if test and lease_root and not record.get("leased"):
                 record["lease_root"] = str(lease_root)  # where this Test takes the channels from; production is untouched until then
             try:
+                from .memory_workspace import provision
                 if record["retired"]:
                     raise Pending("retired")
                 language, language_reason = _language(root, locale, record.get("language"))
@@ -871,17 +855,17 @@ def prepare(root, workspace, resources, *, test, rpc=None, control=None, lease_r
                             staged = Path(scratch) / workspace.name
                             _structure(staged)
                             _sync_instructions(root, staged, resources, language)
+                            provision(root, staged)
                             publish_missing(staged, workspace)
                     _safe_directory(workspace)
                     _add_new_directories(workspace, record)
                     _save(root, record)
                 else:
                     _structure(workspace)
+                    provision(root, workspace)
                     record["structure_created"] = True
                     record["directories"] = list(DIRECTORIES)
                     _save(root, record)
-                from .memory_workspace import provision
-                provision(root, workspace)
                 for name in ("zerospace-task-to-skill", "zerospace-memory", "zerospace-relay", "zerospace-antigravity", "zerospace-ollama"):
                     _link_project_skill(workspace, resources, name)
                 def mark_reload(changed):
@@ -889,7 +873,6 @@ def prepare(root, workspace, resources, *, test, rpc=None, control=None, lease_r
                         record.update(reload_pending=True)  # durable before the first document changes; cleared only when a new session is shown
                         _save(root, record)
 
-                _relocate_onboarding(workspace, mark_reload)
                 native_setup = record.get("native_setup")
                 initial = not existing_thread and not record.get("instructions_created") and (not legacy or native_setup)
                 changes = _sync_instructions(root, workspace, resources, language, initial=initial, before_write=mark_reload)
@@ -961,10 +944,9 @@ def refresh_templates(root, workspace, resources):
         with _lock(root):
             record = _load(root, workspace, True)
             _safe_directory(workspace)
-            _relocate_onboarding(workspace)
             stamp = time.strftime("%Y%m%dT%H%M%S")
             backup = _state(root) / "template-backups" / stamp
-            for name in TEMPLATES:
+            for name in (*TEMPLATES, *ROLE_TEMPLATES):
                 if name == MORNING_BRIEFING:
                     continue
                 current, packaged = workspace / name, Path(resources) / name

@@ -440,7 +440,7 @@ def make_app_tar(repo: Path, wheel: Path, output: Path, epoch: int, *, audio_ada
     memory_launcher = "payload/workspace/skills/zerospace-memory/scripts/zerospace-memory"
     members.append((memory_launcher, repo / ".agents/skills/zerospace-memory/scripts/zerospace-memory"))
     executable_members.add(memory_launcher)
-    for name in ("AGENTS.md", ".onboarding.md", ".memory-import.md", ".create-zero-space.md", ".daily-review.md", ".morning-briefing.md", "zero.toml", "instructions/zero.md", "instructions/task-role.md",
+    for name in (".instructions.md", ".onboarding.md", ".memory-import.md", ".create-zero-space.md", ".daily-review.md", ".morning-briefing.md", "zero.toml", ".zero.md", ".task-role.md",
                  "instructions/zero-conversation.md"):
         members.append((f"payload/workspace/{name}", repo / "packaging/macos/workspace" / name))
     for name in ("auth-state.js", "index.js", "lock-helper.js", "package.json", "package-lock.json", "plugin.js", "runtime.js", "wa-web-version.js", "service-lifetime.js", "history-store.js"):
