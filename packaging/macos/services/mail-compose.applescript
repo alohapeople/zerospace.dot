@@ -231,6 +231,11 @@ on mailOperation(q, actionName, timeoutValue)
                         make new attachment with properties {file name:(POSIX file (contents of attachmentPath))} at after the last paragraph
                     end repeat
                 end tell
+                set attachmentDeadline to (current date) + 15
+                repeat while (count of attachments of content of d) < (count paths)
+                    if (current date) ≥ attachmentDeadline then exit repeat
+                    delay 0.25
+                end repeat
                 if (count of attachments of content of d) is not (count paths) then error "The composer attachment count differs from the requested files." number -50
             end if
             set phaseName to "prepare"

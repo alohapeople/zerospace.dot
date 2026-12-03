@@ -2034,9 +2034,9 @@ def _repair_requested_channels(root: Path, data: dict) -> str | None:
     return None
 
 
-def _dot_link(root: Path, *, pair=None, proof=None, code=None, archive=None, clear=False) -> int:
+def _dot_link(root: Path, *, pair=None, archive=None, clear=False) -> int:
     result = channel_admin.installed_imessage_control(root, "dot-link", overrides={
-        "relay": pair, "proof": proof, "code": code, "archive": archive == "true" if archive is not None else None, "clear": clear,
+        "sender": pair[0] if pair else None, "relay": pair[1] if pair else None, "archive": archive == "true" if archive is not None else None, "clear": clear,
         "actor": os.environ.get("CODEX_THREAD_ID")})
     ok = result.pop("ok")
     print(json.dumps({"ok": ok, "data": result}))
@@ -2828,9 +2828,7 @@ def _run_cli(argv: list[str], *, chat_send: bool = False) -> int:
     subparsers = parser.add_subparsers(dest="command", required=True)
     dot = subparsers.add_parser("dot-link", allow_abbrev=False)
     action = dot.add_mutually_exclusive_group(required=True)
-    action.add_argument("--set", dest="pair", metavar="RELAY_ID")
-    dot.add_argument("--proof")
-    dot.add_argument("--code")
+    action.add_argument("--set", dest="pair", nargs=2, metavar=("DOT_ID", "RELAY_ID"))
     action.add_argument("--archive", choices=("true", "false"))
     action.add_argument("--clear", action="store_true")
     for name in ("version", "status"):
@@ -3025,9 +3023,7 @@ def _run_cli(argv: list[str], *, chat_send: bool = False) -> int:
     test_mode = _test_mode()
     root = _internal_root(args.root_internal, test_mode=test_mode) if args.root_internal else _root(None, test_mode=test_mode)
     if args.command == "dot-link":
-        if not args.pair and (args.proof or args.code):
-            parser.error("--proof and --code require --set")
-        return _dot_link(root, pair=args.pair, proof=args.proof, code=args.code, archive=args.archive, clear=args.clear)
+        return _dot_link(root, pair=args.pair, archive=args.archive, clear=args.clear)
     if args.command == "doctor" and args.doctor_operation in {"update", "models", "memory"}:
         return _doctor_command(args, root)
     if chat_send:

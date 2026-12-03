@@ -75,7 +75,14 @@ DOCTOR = SkillSpec("doctor_skill", "zerospace-doctor", ("SKILL.md", "agents/open
 LINKS = SkillSpec("links_skill", "zerospace-links", ("SKILL.md", "agents/openai.yaml"), ())
 SECRETS = SkillSpec("secrets_skill", "zerospace-secrets", ("SKILL.md", "agents/openai.yaml", "scripts/zerospace-secrets"), ("scripts/zerospace-secrets",))
 CLAUDE = SkillSpec("claude_skill", "zerospace-claude", ("SKILL.md",), ())
-SPECS = (TASK, MESSAGING, CHANNEL, PLANNER, AUTOMATION, MAIL, CALENDAR, *LOCAL_SERVICES, DOCTOR, LINKS, SECRETS, INBOX_ZERO)
+BROWSER = SkillSpec("browser_skill", "zerospace-browser",
+                    ("SKILL.md", "LICENSE", "agents/openai.yaml", "bin/agent-browser", "scripts/zerospace-browser"),
+                    ("bin/agent-browser", "scripts/zerospace-browser"))
+SECRETS_GENERATION = (TASK, MESSAGING, CHANNEL, PLANNER, AUTOMATION, MAIL, CALENDAR, *LOCAL_SERVICES, DOCTOR, LINKS, SECRETS)
+INBOX_GENERATION = (*SECRETS_GENERATION, INBOX_ZERO)
+BROWSER_GENERATION = (*INBOX_GENERATION, BROWSER)
+DESKTOP = SkillSpec("desktop_skill", "zerospace-desktop", ("SKILL.md",), ())
+SPECS = (*BROWSER_GENERATION, DESKTOP)
 # Older receipts and an interrupted removal still need to recognize the retired skill.
 KNOWN_SPECS = (*SPECS, CLAUDE)
 PREVIOUS_MAIL_FILES = ("SKILL.md", "agents/openai.yaml", "references/notifications.md", "references/setup.md", "scripts/zerospace-mail")
@@ -258,6 +265,14 @@ def validate_descriptor(value: object, spec: SkillSpec = TASK, *, allow_legacy: 
 
 
 def metadata_generation(value: dict) -> str:
+    if DESKTOP.metadata_key in value:
+        previous = {key: item for key, item in value.items() if key != DESKTOP.metadata_key}
+        return ("desktop" if validate_descriptor(value[DESKTOP.metadata_key], DESKTOP)
+                and metadata_generation(previous) == "browser" else "invalid")
+    if BROWSER.metadata_key in value:
+        previous = {key: item for key, item in value.items() if key != BROWSER.metadata_key}
+        return ("browser" if validate_descriptor(value[BROWSER.metadata_key], BROWSER)
+                and metadata_generation(previous) == "inbox_zero" else "invalid")
     if INBOX_ZERO.metadata_key in value:
         previous = {key: item for key, item in value.items() if key != INBOX_ZERO.metadata_key}
         if not validate_descriptor(value[INBOX_ZERO.metadata_key], INBOX_ZERO):
@@ -344,12 +359,16 @@ def _generation_specs(generation: str) -> tuple[SkillSpec, ...]:
     if generation == "links":
         return (TASK, MESSAGING, CHANNEL, PLANNER, AUTOMATION, MAIL, CALENDAR, *LOCAL_SERVICES, DOCTOR, LINKS)
     if generation == "secrets":
-        return SPECS[:-1]
+        return SECRETS_GENERATION
     if generation == "claude":
-        return (*SPECS[:-1], CLAUDE)
+        return (*SECRETS_GENERATION, CLAUDE)
     if generation == "inbox_zero_with_claude":
-        return KNOWN_SPECS
+        return (*INBOX_GENERATION, CLAUDE)
     if generation == "inbox_zero":
+        return INBOX_GENERATION
+    if generation == "browser":
+        return BROWSER_GENERATION
+    if generation == "desktop":
         return SPECS
     return ()
 

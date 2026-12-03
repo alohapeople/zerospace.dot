@@ -1,17 +1,17 @@
 # Downloads
 
-### R228 for Apple Silicon · preproduction
+### R230 for Apple Silicon · preproduction
 
-Use the [guided installation](../README.md#install) or download the [release archive](https://github.com/alohapeople/zerospace.dot/releases/download/r228/ZeroSpace-R228-macos-arm64.tar.gz). The archive is about 333 MiB. Its SHA-256 digest is:
+Use the [guided installation](../README.md#install) or download the [release archive](https://github.com/alohapeople/zerospace.dot/releases/download/r230/ZeroSpace-R230-macos-arm64.tar.gz). The archive is about 342 MiB. Its SHA-256 digest is:
 
 ```text
-cdb5605fcdf39bfafeb57da29dd4f5b2d590d5b97949069686ba8a1f0b0fdcde
+d76f0d6be3f0e6386e50bde9be7a1c5ef844edad388fd0f4ec9a7fae690e917f
 ```
 
-To install manually, verify the archive, extract it and run this command from the extracted `R228` directory:
+To install manually, verify the archive, extract it and run this command from the extracted `R230` directory:
 
 ```sh
-/bin/sh ./zerospace-bootstrap-1.1.0.sh --source "$PWD" --expected-manifest-sha256 27a13e88c5a67f79cf14e5c50d1213f93661b7315045bbe1d049b71b03e1beaa --gui
+/bin/sh ./zerospace-bootstrap-1.1.0.sh --source "$PWD" --expected-manifest-sha256 cef5b94fd2efcc4e5a9a080de7bc864e060692ee878b8a78bc033a8cc75170e0 --gui
 ```
 
 ### Component downloads

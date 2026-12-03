@@ -1,6 +1,6 @@
 # ZeroSpace for macOS
 
-ZeroSpace connects Codex on your Mac to local tools and messaging. R228 is the current installer for Apple Silicon. Its minimum target is macOS 14. This candidate has been tested on an M1 running macOS 26.6.2.
+ZeroSpace connects Codex on your Mac to local tools and messaging. R230 is the current installer for Apple Silicon. Its minimum target is macOS 14. This candidate has been tested on an M1 running macOS 26.6.2.
 
 ## Install
 
@@ -22,7 +22,9 @@ Choose **Install** and follow the prompts. macOS may ask you to grant permission
 
 ## Update
 
-Run the same commands to update an existing installation directly to R228. The launcher submits the verified release to the installed Doctor and prints its receipt. Check progress with:
+If you previously connected Dot, pair it again with Zero after updating. The new setup uses the cloud conversation **Zerospace Relay** for replies.
+
+Run the same commands to update an existing installation directly to R230. The launcher submits the verified release to the installed Doctor and prints its receipt. Check progress with:
 
 ```sh
 "$HOME/Library/Application Support/ZeroSpace/bin/zerospace" doctor update --json

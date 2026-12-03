@@ -263,6 +263,7 @@ def make_zipapp(repo: Path, output: Path) -> None:
     entries: dict[str, bytes] = {"__main__.py": b"from zerospace_installer.app_host import run_entry\nraise SystemExit(run_entry())\n"}
     for path in sorted(sources.glob("*.py")):
         entries[f"zerospace_installer/{path.name}"] = path.read_bytes()
+    entries["zerospace_installer/dock-icon.png"] = (sources / "dock-icon.png").read_bytes()
     # One protocol implementation, copied verbatim into the standalone installer.
     entries["zerospace_installer/active_app.py"] = (repo / "src/zerospace_codex/active_app.py").read_bytes()
     entries["zerospace_installer/zero_access.py"] = (repo / "src/zerospace_codex/zero_access.py").read_bytes()
@@ -405,7 +406,7 @@ def make_app_tar(repo: Path, wheel: Path, output: Path, epoch: int, *, audio_ada
                  development_assets=(), model_gateway_dependencies: Path | None = None) -> None:
     members: list[tuple[str, Path]] = [(f"payload/{wheel.name}", wheel)]
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from installer.skills import SPECS, inventory
+    from installer.skills import BROWSER, SPECS, inventory
     executable_members: set[str] = set()
     members.append(("payload/libexec/credential-form.js", repo / "packaging/macos/installer/credential-form.js"))
     for name, executable in (("zerospace-native-service", native_service), ("zerospace-service", lifecycle_service)):
@@ -424,6 +425,8 @@ def make_app_tar(repo: Path, wheel: Path, output: Path, epoch: int, *, audio_ada
     for spec in SPECS:
         skill = repo / ".agents/skills" / spec.name
         inventory(skill, spec)
+        if spec == BROWSER:
+            verify(skill / "bin/agent-browser", 20087232, "bdd665cddefcc61488e0ffe383d7aee33d47b7a6b5b36dc75ae10d1e827826f7")
         for name in spec.files:
             archive_name = f"payload/skills/{spec.name}/{name}"
             members.append((archive_name, skill / name))
