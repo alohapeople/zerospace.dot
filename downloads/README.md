@@ -2,7 +2,7 @@
 
 ### R232 for Apple Silicon · preproduction
 
-Use the [guided installation](../README.md#install) or download the [release archive](https://github.com/alohapeople/zerospace.dot/releases/download/r232/ZeroSpace-R232-macos-arm64.tar.gz). The archive is about 353 MiB. Its SHA-256 digest is:
+Use the [guided installation](../README.md#install) or download the [release archive](https://github.com/alohapeople/zerospace.dot/releases/download/r232/ZeroSpace-R232-macos-arm64.tar.gz). The archive is about 342 MiB. Its SHA-256 digest is:
 
 ```text
 22975bc1a63abd1daf1f0488b385490a1ffc1f82f3abc1adda01dce7bd4715d4
