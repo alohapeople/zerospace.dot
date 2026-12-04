@@ -1,6 +1,6 @@
 # ZeroSpace for macOS
 
-ZeroSpace connects Codex on your Mac to local tools and messaging. R232 is the current installer for Apple Silicon. Its minimum target is macOS 14.
+ZeroSpace connects Codex on your Mac to local tools and messaging. R233 is the current installer for Apple Silicon. Its minimum target is macOS 14.
 
 ## Install
 
@@ -28,11 +28,15 @@ Use this public repository for both installation and updates. Starting with R232
 "$HOME/Library/Application Support/ZeroSpace/bin/zerospace" doctor update --check --json
 ```
 
-ZeroSpace uses its model gateway to supply shared instructions, the conversation role and the local time zone. Direct Codex sessions with the gateway disabled do not receive these instructions. You can give Zero a name and an optional emoji, or restore 🌑 Zero.
+ZeroSpace uses its model gateway to supply shared instructions, the conversation role, the local time zone and any enabled profile and preferences from the workspace wiki. R233 refreshes this context when a new turn starts, including messages from other conversations. It also preserves tool calls and replies when Codex continues an interrupted conversation. Direct Codex sessions with the gateway disabled do not receive these instructions.
+
+For local Ollama tasks, R233 keeps a single copy of the original assignment when Codex shortens the conversation. Models loaded indefinitely stay in memory after a request. Temporary loads follow the Ollama server settings.
+
+You can give Zero a name and an optional emoji, or restore 🌑 Zero.
 
 If your Dot link predates the cloud relay, pair again. Existing cloud links remain active. Updating the onboarding text does not rewrite an existing Dot automation. Only forward requests the user has authorized. The new automation trusts original requests from ZeroSpace conversations for the specific action requested.
 
-Run the same commands to update an existing installation directly to R232. The launcher submits the verified release to the installed Doctor and prints its receipt. Check progress with:
+Run the same commands to update an existing installation directly to R233. The launcher submits the verified release to the installed Doctor and prints its receipt. Check progress with:
 
 ```sh
 "$HOME/Library/Application Support/ZeroSpace/bin/zerospace" doctor update --json
