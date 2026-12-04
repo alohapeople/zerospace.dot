@@ -1,17 +1,17 @@
 # Downloads
 
-### R233 for Apple Silicon · preproduction
+### R234 for Apple Silicon · preproduction
 
-Use the [guided installation](../README.md#install) or download the [release archive](https://github.com/alohapeople/zerospace.dot/releases/download/r233/ZeroSpace-R233-macos-arm64.tar.gz). The archive is about 342 MiB. Its SHA-256 digest is:
+Use the [guided installation](../README.md#install) or download the [release archive](https://github.com/alohapeople/zerospace.dot/releases/download/r234/ZeroSpace-R234-macos-arm64.tar.gz). The archive is about 342 MiB. Its SHA-256 digest is:
 
 ```text
-e96576027d6f81b28044832199a48d5df4ff1d648bc11b40381188e40387ca46
+610dfe45b2a0af266769e3fe7d6b3062d493537702ce5cb7fc638275887e3f15
 ```
 
-For updates, follow the [public Doctor procedure](../README.md#update). For a first installation only, verify the archive, extract it and run this command from the extracted `R233` directory:
+For updates, follow the [public Doctor procedure](../README.md#update). For a first installation only, verify the archive, extract it and run this command from the extracted `R234` directory:
 
 ```sh
-/bin/sh ./zerospace-bootstrap-1.1.0.sh --source "$PWD" --expected-manifest-sha256 817474cce95ddb9c013fe77fb3e7b162e4bc332fa206c800cc8807738b279c64 --gui
+/bin/sh ./zerospace-bootstrap-1.1.0.sh --source "$PWD" --expected-manifest-sha256 7982724167ea67b16464b050f7d4f40b8320dafed5a488d7f6e15504b7470283 --gui
 ```
 
 ### Component downloads
