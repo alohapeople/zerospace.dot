@@ -13,8 +13,8 @@ fi
 
 origin=https://github.com/alohapeople/zerospace.dot/releases/download
 archive_name=ZeroSpace-R280-macos-arm64.tar.gz
-archive_sha=6c86b13ee03d8f219143077f3bb28fedc1fa6a7df59c1e45b84855d849ddfb89
-manifest_sha=8ea6f8e4d7d49a16faaaeba96b871bf1f14e4ed5969d0ffa2b96b03162c046c6
+archive_sha=5088349726c4ed1953d90efa7674eb548ddfd79f9bc1e5214274352841447e37
+manifest_sha=7a8c5e4161c9ac78334f9f54b1e83dd43d4886b8e3a600fe0dae808333e9a65f
 
 /bin/mkdir -p "$HOME/Downloads"
 work=$(/usr/bin/mktemp -d "$HOME/Downloads/ZeroSpace-R280.XXXXXX")

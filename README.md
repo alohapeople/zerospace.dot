@@ -40,6 +40,8 @@ R279 separates Task, routine and pending-item state from conversation-log ingest
 
 R280 improves Task watch updates for local turns and prioritizes remote conversations that have never been read. Task data reports evidence references and participant log paths, so Watch can expose them without reading log content. It also aligns tools in Task-opened conversations with the desktop app, stops Claude retries after quota exhaustion, correctly delivers changed desktop notes to Claude, handles Antigravity tool requests and cache token reporting, and reports an error when an Antigravity turn ends without a response.
 
+Service recovery now tolerates heartbeat timestamps changing while the supervisor state is otherwise unchanged.
+
 You can give Zero a name and an optional emoji, or restore 🌑 Zero.
 
 If your Dot link predates the cloud relay, pair again. Existing cloud links remain active. Updating the onboarding text does not rewrite an existing Dot automation. Only forward requests the user has authorized. The new automation trusts original requests from ZeroSpace conversations for the specific action requested.

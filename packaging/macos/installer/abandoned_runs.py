@@ -403,6 +403,12 @@ def _live_group(root, records, state, receipt, jobs, describe_live):
         _refuse()
 
 
+def _live_view(state):
+    """A live supervisor rewrites its status every few seconds, and only the time moves unless its services do."""
+    # Serialized, so that a value changing type, such as 1 to true, still counts as a change.
+    return json.dumps({key: None if key == 'updated_at' else value for key, value in state.items()}, sort_keys=True)
+
+
 def recover(root: Path, *, raw_jobs, bootout, validate_plist, describe_live=None, legacy_clear=_legacy_processes_clear,
             independent_job=lambda label, pid: False):
     """Archive, never relabel, one abandoned supervisor cohort under existing exclusive locks."""
@@ -446,14 +452,14 @@ def recover(root: Path, *, raw_jobs, bootout, validate_plist, describe_live=None
         _live_group(root, active, state, receipt, jobs, describe_live)
         # No mutation on this path. Reject changes instead of making the next
         # recovery step rely on an observation of another cohort.
-        if status.read_bytes() != snapshot or native._private_json(status) != state:
+        if _live_view(native._private_json(status)) != _live_view(state):
             _refuse()
         current = [r for r in app_host.service_records(root,None) if r["schema_version"] == 1
                    and not (r['phase']=='clean' and r['cleanup_confirmed'])]
         if sorted(current,key=lambda r:r['run_id']) != sorted(active,key=lambda r:r['run_id']) or raw_jobs(20.0) != jobs:
             _refuse()
         _live_group(root,current,state,receipt,jobs,describe_live)
-        if status.read_bytes() != snapshot:
+        if _live_view(native._private_json(status)) != _live_view(state):
             _refuse()
         return []  # ordinary recovery rechecks activation without another bootstrap
     if app_host._live_mail_workers() != []:

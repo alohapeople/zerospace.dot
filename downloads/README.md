@@ -5,13 +5,13 @@
 Use the [guided installation](../README.md#install) or download the [release archive](https://github.com/alohapeople/zerospace.dot/releases/download/r280/ZeroSpace-R280-macos-arm64.tar.gz). The archive is about 343 MiB. Its SHA-256 digest is:
 
 ```text
-6c86b13ee03d8f219143077f3bb28fedc1fa6a7df59c1e45b84855d849ddfb89
+5088349726c4ed1953d90efa7674eb548ddfd79f9bc1e5214274352841447e37
 ```
 
 For updates, follow the [public Doctor procedure](../README.md#update). For a first installation only, verify the archive, extract it and run this command from the extracted `R280` directory:
 
 ```sh
-/bin/sh ./zerospace-bootstrap-1.1.0.sh --source "$PWD" --expected-manifest-sha256 8ea6f8e4d7d49a16faaaeba96b871bf1f14e4ed5969d0ffa2b96b03162c046c6 --gui
+/bin/sh ./zerospace-bootstrap-1.1.0.sh --source "$PWD" --expected-manifest-sha256 7a8c5e4161c9ac78334f9f54b1e83dd43d4886b8e3a600fe0dae808333e9a65f --gui
 ```
 
 ### Component downloads
