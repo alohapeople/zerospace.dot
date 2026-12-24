@@ -43,9 +43,17 @@ class EventLogger:
         from .skills import safe_path
         path = self.root / "state/installer/last-update.json"
         safe_path(path.parent)
-        atomic_write_json(path, {"result": "in_progress", "code": None, "attempt": self.attempt,
-                                 "transaction_id": self.transaction_id, "delay_seconds": delay_seconds,
-                                 "phase": "delay" if delay_seconds else "starting", "log": str(self.path)})
+        data = {"result": "in_progress", "code": None, "attempt": self.attempt,
+                "transaction_id": self.transaction_id, "delay_seconds": delay_seconds,
+                "phase": "delay" if delay_seconds else "starting", "log": str(self.path)}
+        metadata = self.root / "config/installed-release.json"
+        if metadata.is_file() and not metadata.is_symlink():
+            from .app_host import boot_id, lifetime_module
+            from .metadata import sha256_file
+            identity = lifetime_module().process_identity(os.getpid())
+            data["preparation"] = {"boot_id": boot_id(), "metadata": sha256_file(metadata),
+                                   "owner": {k: identity[k] for k in ("pid", "started_sec", "started_usec")}}
+        atomic_write_json(path, data)
 
     def finish_failure(self, error):
         recovery = "restore_failed" if self.failure and self.failure.get("recovery") == "in_progress" else None

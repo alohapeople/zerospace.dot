@@ -40,6 +40,8 @@ JOB_ROLES = {
 }
 SERVICE_START_ORDER = ("node", "imessage", "whatsapp_bridge", "mail", "resident")
 SERVICE_STOP_ORDER = ("resident", "mail", "imessage", "whatsapp_bridge", "node")
+PEOPLE_OPERATIONS = ("list", "find", "add", "update", "link", "unlink", "revoke",
+                     "policy", "set-input", "set-routine", "grant", "withdraw")
 KEEP_AWAKE_LABEL = "com.alohapeople.zerospace.caffeinate"
 KEEP_AWAKE_ARGUMENTS = ["/usr/bin/caffeinate", "-i"]
 RUN_FIELDS = {"schema_version", "run_id", "boot_id", "role", "host_identity", "child_identity",
@@ -53,9 +55,20 @@ OUTPUT_CLOSURE_FIELDS = {"observer_identity", "boot_id", "wait_observed", "exit_
 MINIMAL_HOST_VERSION = "1.0.3"
 SUPPORTED_HOST_VERSIONS = ("1.0.0", "1.0.1", "1.0.2", MINIMAL_HOST_VERSION)
 APPROVED_HOST_TREE = "6bb3a44eb6f8d173dde6ab0dd3a1b47dcf81f5b7307e526bfcf595ac5dd9931b"
-MINIMAL_HOST_ARCHIVE = "ae2855cf5f554f6bfb7cd4d8f95273dba19a2708d2f20a9b58334d96fa46d2a3"
-MINIMAL_HOST_SOURCE = "3b7dfc981296b9e9b1551cfba42ca38b6e7baea7432c1f2a14d9ebcac24ef6a4"
-MINIMAL_HOST_TREE = "2bba47fa6e590e228fec5c980643412b8ca1abcea0b1fcc2aec52f736a01c3a8"
+MINIMAL_HOST_ARCHIVE = "8d00f6ace323871abb05528e6dfbaea97878a4706760b63b8e8470957ea1272a"
+MINIMAL_HOST_SOURCE = "568cb0ebf982ce6aeeb6f3836c39f202dbbe4f893312ea55432c7643dd101d84"
+MINIMAL_HOST_TREE = "2861b4588255eac1bb999fa6240b4cd71bb4c29ba4dcd05fa3d766308fd2aff3"
+TRIAL_HOST_ARCHIVE = "780266433e23d9766934acb56c3c16484dbb5dd5f3c04c386ff266019aed11b2"
+TRIAL_HOST_SOURCE = "bfd10f8e6e3924adcd0c19e65e82297a0754b62bb7f474158ee3dc69553d045c"
+TRIAL_HOST_TREE = "9b38efe033de6b7b8a3862d36b129765dfbc2df58bee4759fa42af9c35059885"
+LEGACY_MINIMAL_HOST_SOURCE = "2df203a2b43cbdbbd850d47b0da8487b1cd27efb5657c8bc9c7dec63721cbf69"
+LEGACY_MINIMAL_HOST_TREE = "09c68f16cbe03d6eb54cde3ef134872a254ecc9e5f7a1213438564a55250baf4"
+APPROVED_HOST_ARCHIVES = {
+    MINIMAL_HOST_ARCHIVE: (MINIMAL_HOST_SOURCE, MINIMAL_HOST_TREE),
+    TRIAL_HOST_ARCHIVE: (TRIAL_HOST_SOURCE, TRIAL_HOST_TREE),
+    "e363b3861fe700ce80d6d1e35a5305c0b137a81a204b2167c57c49f0c0745f7d":
+        (LEGACY_MINIMAL_HOST_SOURCE, LEGACY_MINIMAL_HOST_TREE),
+}
 NATIVE_SOURCE_FILES = {
     "build_native.sh", "native/Info.plist.in", "native/ZSApp.h", "native/ZSApp.m",
     "native/ZSRuntime.h", "native/ZSRuntime.m", "native/main.m",
@@ -65,6 +78,7 @@ NATIVE_SOURCE_FILES = {
 MINIMAL_HOST_SOURCES = frozenset({
     "build_native.sh", "native/Info.plist.in", "native/main.m", "native/ZSRuntime.h", "native/ZSRuntime.m",
     "native/ZSPermission.h", "native/ZSPermission.m", "native/ZSServiceLaunch.h", "native/ZSServiceLaunch.m",
+    "native/AppIcon.icns", "native/ZSLicense.swift",
 })
 
 
@@ -207,12 +221,13 @@ def unpack_signed_host(archive: Path, destination: Path) -> Path:
     from .extract import extract_tar
     from .metadata import sha256_file, tree_digest
 
-    if sha256_file(archive) != MINIMAL_HOST_ARCHIVE:
+    expected = APPROVED_HOST_ARCHIVES.get(sha256_file(archive))
+    if expected is None:
         fail("asset_hash_mismatch", component="native-host-bundle", phase="verify")
     bundle = destination / "ZeroSpace.app"
     extract_tar(archive, bundle, max_entries=16, max_expanded=1024 * 1024)
     (bundle / "Contents/MacOS/ZeroSpace").chmod(0o700)
-    if tree_digest(bundle) != MINIMAL_HOST_TREE or subprocess.run(
+    if tree_digest(bundle) != expected[1] or subprocess.run(
         ["/usr/bin/codesign", "--verify", "--strict", str(bundle)], capture_output=True, timeout=10
     ).returncode:
         fail("HOST_PRODUCT_MISMATCH", component="native-host-bundle", phase="verify")
@@ -236,9 +251,12 @@ def materialize_native_app(manifest, source: Path, workspace: Path, *, test_mode
         fail("manifest_invalid", component=asset.id, phase="native")
     if any(item.id == "native-host-bundle" for item in manifest.assets):
         signed = manifest.asset("native-host-bundle")
+        approved = APPROVED_HOST_ARCHIVES.get(signed.sha256)
+        if approved is None or asset.sha256 != approved[0]:
+            fail("HOST_PRODUCT_MISMATCH", component="native-host-bundle", phase="verify")
         archive = acquire_asset(signed, source=source, downloads=workspace / "native-download", test_mode=test_mode)
         bundle = unpack_signed_host(archive, workspace / "native-host")
-        return bundle, {"host_source_sha256": asset.sha256, "host_tree_sha256": MINIMAL_HOST_TREE, "host_version": asset.version}
+        return bundle, {"host_source_sha256": asset.sha256, "host_tree_sha256": approved[1], "host_version": asset.version}
     copied = acquire_asset(asset, source=source, downloads=workspace / "native-download", test_mode=test_mode)
     try:
         with gzip.open(copied, "rb") as stream:
@@ -250,6 +268,8 @@ def materialize_native_app(manifest, source: Path, workspace: Path, *, test_mode
             names = {m.name.removeprefix("native-host-source/") for m in members}
             if asset.version == MINIMAL_HOST_VERSION:
                 inventory = MINIMAL_HOST_SOURCES
+                if asset.sha256 == LEGACY_MINIMAL_HOST_SOURCE:
+                    inventory = inventory - {"native/ZSLicense.swift"}
             else:
                 inventory = NATIVE_SOURCE_FILES - {"native/mail.js"} if asset.version in {"1.0.0", "1.0.1"} else NATIVE_SOURCE_FILES
             if (len(members) != len(inventory) or names != inventory
@@ -272,7 +292,8 @@ def materialize_native_app(manifest, source: Path, workspace: Path, *, test_mode
     if info.get("CFBundleIdentifier") != "com.alohapeople.zerospace" or info.get("CFBundleVersion") != asset.version:
         fail("HOST_PRODUCT_MISMATCH", component="native-host", phase="build")
     digest = tree_digest(bundle)
-    expected_tree = {"1.0.2": APPROVED_HOST_TREE, MINIMAL_HOST_VERSION: MINIMAL_HOST_TREE}.get(asset.version)
+    expected_tree = {"1.0.2": APPROVED_HOST_TREE, MINIMAL_HOST_VERSION:
+                     LEGACY_MINIMAL_HOST_TREE if asset.sha256 == LEGACY_MINIMAL_HOST_SOURCE else MINIMAL_HOST_TREE}.get(asset.version)
     if expected_tree is not None and digest != expected_tree:
         fail("HOST_PRODUCT_MISMATCH", component="native-host", phase="build")
     return bundle, {"host_source_sha256": asset.sha256, "host_tree_sha256": digest, "host_version": asset.version}
@@ -466,19 +487,39 @@ def prepare_native_app(source: Path, manifest, manifest_bytes: bytes, root: Path
             if not transaction.journal.exists(): shutil.rmtree(workspace, ignore_errors=True)
 
 
+def _boot_sysctl(name, value):
+    from .errors import fail
+    size = ctypes.c_size_t(ctypes.sizeof(value))
+    system = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+    system.sysctlbyname.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t), ctypes.c_void_p, ctypes.c_size_t]
+    if system.sysctlbyname(name, ctypes.byref(value), ctypes.byref(size), None, 0) != 0:
+        fail("NATIVE_OWNER_UNCERTAIN", component="native_app", phase="boot")
+    return size.value
+
+
 def boot_id() -> str:
     """The same kern.bootsessionuuid used by the native parent's admission."""
     from .errors import fail
     value = ctypes.create_string_buffer(128)
-    size = ctypes.c_size_t(len(value))
-    system = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
-    system.sysctlbyname.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t), ctypes.c_void_p, ctypes.c_size_t]
-    if system.sysctlbyname(b"kern.bootsessionuuid", value, ctypes.byref(size), None, 0) != 0 or not 0 < size.value <= len(value):
+    if not 0 < _boot_sysctl(b"kern.bootsessionuuid", value) <= len(value):
         fail("NATIVE_OWNER_UNCERTAIN", component="native_app", phase="boot")
     try:
         return str(UUID(value.value.decode("ascii").lower()))
     except (ValueError, UnicodeError):
         fail("NATIVE_OWNER_UNCERTAIN", component="native_app", phase="boot")
+
+
+def _kernel_boot_time() -> tuple[int, int]:
+    from .errors import fail
+
+    class Timeval(ctypes.Structure):
+        _fields_ = [("seconds", ctypes.c_long), ("microseconds", ctypes.c_int)]
+
+    value = Timeval()
+    if (_boot_sysctl(b"kern.boottime", value) != ctypes.sizeof(value)
+            or value.seconds <= 0 or not 0 <= value.microseconds < 1_000_000):
+        fail("NATIVE_OWNER_UNCERTAIN", component="native_app", phase="boot")
+    return value.seconds, value.microseconds
 
 
 def valid_identity(identity: dict) -> bool:
@@ -545,6 +586,7 @@ def validate_job_plist(root: Path, label: str, path: Path, *, native: bool) -> d
         # product tree may have moved. Never infer the old plist from new files.
         keep_alive_valid = (payload.get("KeepAlive") == {"SuccessfulExit": False}
                             or (native and role == "mail" and payload.get("KeepAlive") is False))
+        throttle_valid = "ThrottleInterval" not in payload or (native and role == "mail" and payload["ThrottleInterval"] == 120)
         log_name = {"imessage":"imessage", "whatsapp_bridge":"whatsapp-bridge", "node":"whatsapp-baileys", "mail":"mail", "resident":"resident"}[role]
         if (payload["Label"] != label or payload["ProgramArguments"] != expected
                 or environment.get("ZEROSPACE_ROOT") != str(root)
@@ -552,7 +594,7 @@ def validate_job_plist(root: Path, label: str, path: Path, *, native: bool) -> d
                 or not environment.get("PATH", "").startswith(str(root / "toolchain/ffmpeg/bin") + ":")
                 or payload.get("StandardOutPath") != str(root / "logs" / (log_name + ".stdout.log"))
                 or payload.get("StandardErrorPath") != str(root / "logs" / (log_name + ".stderr.log"))
-                or payload.get("RunAtLoad") is not True or not keep_alive_valid
+                or payload.get("RunAtLoad") is not True or not keep_alive_valid or not throttle_valid
                 or (native and role != "node" and payload.get("AssociatedBundleIdentifiers") != ["com.alohapeople.zerospace"])
                 or (native and payload.get("WorkingDirectory") != str(root))
                 or (role == "node" and environment.get("ZEROSPACE_NATIVE_LAUNCH_MODE", "legacy") != ("native_wrapper_v1" if native else "legacy"))):
@@ -574,12 +616,16 @@ def service_records(root: Path, role: str | None) -> list[dict]:
                 or directory.stat().st_uid != os.getuid() or stat.S_IMODE(directory.stat().st_mode) != 0o700):
             raise ValueError()
         paths = list(directory.iterdir())
-        if len(paths) > 512:
+        if len(paths) > 8192:
             raise ValueError()
         records = []
         for path in paths:
+            if re.fullmatch(r"\.[0-9a-f-]{36}\.json\.[0-9a-fA-F-]{36}\.tmp", path.name):
+                continue
             record = native._private_json(path)
-            if (set(record) != RUN_FIELDS or type(record["schema_version"]) is not int or record["schema_version"] != 1
+            version = record.get("schema_version")
+            fields = RUN_FIELDS | {"lease"} if version == 2 else RUN_FIELDS
+            if (set(record) != fields or type(version) is not int or version not in {1, 2}
                     or not isinstance(record["run_id"], str) or str(UUID(record["run_id"])) != record["run_id"] or path.name != record["run_id"] + ".json"
                     or not isinstance(record["boot_id"], str) or str(UUID(record["boot_id"])) != record["boot_id"]
                     or record["role"] not in {"cli", "imessage", "whatsapp_bridge", "mail", "channel_control"}
@@ -595,6 +641,13 @@ def service_records(root: Path, role: str | None) -> list[dict]:
                     or not isinstance(record["updated_at"], str) or not record["updated_at"].endswith("Z")
                     or datetime.fromisoformat(record["updated_at"].replace("Z", "+00:00")).utcoffset().total_seconds() != 0):
                 raise ValueError()
+            if version == 2:
+                lease = record["lease"]
+                if (not isinstance(lease, dict) or set(lease) != {"run_id", "device", "inode"}
+                        or str(UUID(lease["run_id"])) != lease["run_id"]
+                        or (record["role"] != "channel_control" and lease["run_id"] != record["run_id"])
+                        or any(type(lease[key]) is not int or lease[key] <= 0 for key in ("device", "inode"))):
+                    raise ValueError()
             if role is None or record["role"] == role:
                 records.append(record)
         return records
@@ -604,6 +657,174 @@ def service_records(root: Path, role: str | None) -> list[dict]:
 
 RECOVERED_RUNS = "state/native-app/recovered-runs"
 _MAIL_WORKER_MARKERS = ("zerospace_mail.cli import main", "-m zerospace_mail", "zerospace_mail/cli.py")
+
+
+def _run_lease_path(root, record):
+    return root / "state/native-app/run-leases" / (record["lease"]["run_id"] + ".lock")
+
+
+def _run_lease_absent(holder):
+    if any(path.is_symlink() for path in holder.parents):
+        raise ValueError("unsafe_run_lease_path")
+    try:
+        holder.lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def _run_lease_reboot_proved(root, group, receipt):
+    """A later kernel session rules out even unrecorded or reparented descendants."""
+    current_boot = boot_id()
+    original = group[0]
+    if any(row["boot_id"] == current_boot for row in group):
+        return False
+    since = _kernel_boot_time()
+    host, child = _expected_executables(root)
+    for row in group:
+        if (row["lease"] != original["lease"] or row["boot_id"] != original["boot_id"]
+                or row["host_identity"] != original["host_identity"]
+                or row["host_source_sha256"] != receipt["host_source_sha256"]
+                or datetime.fromisoformat(row["updated_at"]).timestamp() >= since[0] + since[1] / 1_000_000):
+            return False
+        for identity, expected in ((row["host_identity"], host), (row["child_identity"], child)):
+            if identity is not None and (identity["executable"] != expected
+                    or (identity["started_sec"], identity["started_usec"]) >= since or not process_gone(identity)):
+                return False
+    return True
+
+
+def _archive_leased_run(root, record, *, missing_holder=None):
+    native = lifetime_module()
+    run = record["run_id"]
+    path = root / "state/native-app/runs" / (run + ".json")
+    if (missing_holder is not None and not _run_lease_absent(missing_holder)) or native._private_json(path) != record:
+        raise ValueError()
+    original = path.read_bytes()
+    if json.loads(original) != record:
+        raise ValueError()
+    directory = root / RECOVERED_RUNS
+    _ensure_private_dir(directory)
+    target = directory / (run + ".record")
+    certificate = target.with_suffix(".record.json")
+    details = {"kind": "completed_run" if record["cleanup_confirmed"] else "abandoned_run",
+               "sha256": hashlib.sha256(original).hexdigest(),
+               "run_id": run, "child_exit": record["child_exit"]}
+    if target.exists() or target.is_symlink():
+        native._private_json(target)
+        if target.read_bytes() != original:
+            raise ValueError()
+    else:
+        _atomic_create_private(target, original)
+    proof = {"proof": "prior_boot", "recorded_boot_id": record["boot_id"]} if missing_holder is not None else {}
+    if certificate.exists() or certificate.is_symlink():
+        observed = native._private_json(certificate)
+        if any(observed.get(key) != value for key, value in details.items()):
+            raise ValueError()
+    else:
+        _atomic_create_private(certificate, json.dumps(details | proof, sort_keys=True).encode())
+    if path.read_bytes() != original or (missing_holder is not None and not _run_lease_absent(missing_holder)):
+        raise ValueError()
+    path.unlink()
+    _fsync_directory(path.parent)
+    return {"run_id": run, "role": record["role"], "archive": str(certificate), "kind": details["kind"], **proof}
+
+
+def recover_leased_runs(root: Path, records: list[dict], *, stopped=False, allow_prior_boot=False) -> list[dict]:
+    """Archive verified inactive leases. Under rollback, even clean v2 records must leave the v1 run directory."""
+    from .errors import fail
+    if not any(record["schema_version"] == 2 for record in records):
+        return []
+    if not _exclusive_transaction_lock_held(root):
+        fail("NATIVE_OWNER_UNCERTAIN", component="lock", phase="run-recovery")
+    receipt = _current_pair_receipt(root)
+    if receipt is None:
+        fail("HOST_PRODUCT_MISMATCH", component="run-record", phase="run-recovery")
+    native = lifetime_module()
+    recovered = []
+    checked_missing = set()
+    for record in records:
+        if record["schema_version"] != 2:
+            continue
+        lease = record["lease"]
+        holder = _run_lease_path(root, record)
+        try:
+            if record["cleanup_confirmed"] and not stopped and (
+                    (record["role"] == "channel_control" and not allow_prior_boot) or not _run_lease_absent(holder)):
+                continue
+            if record["host_source_sha256"] != receipt["host_source_sha256"] or any(
+                    path.is_symlink() for path in (holder.parent, *holder.parent.parents)):
+                raise ValueError()
+            try:
+                fd = os.open(holder, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except FileNotFoundError:
+                if not _run_lease_absent(holder):
+                    raise ValueError()
+                if not allow_prior_boot:
+                    fail("RUN_LEASE_RECOVERY_REQUIRED", component="run-lease", phase="run-recovery",
+                         detail="Use Doctor update status and update recover to verify a missing run lease.")
+                if holder not in checked_missing:
+                    group = [row for row in records if row["schema_version"] == 2 and
+                             row["lease"]["run_id"] == lease["run_id"]]
+                    observed = [row for row in service_records(root, None) if row["schema_version"] == 2 and
+                                row["lease"]["run_id"] == lease["run_id"]]
+                    done = {item["run_id"] for item in recovered}
+                    remaining = [row for row in group if row["run_id"] not in done]
+                    if (sorted(observed, key=lambda row: row["run_id"]) != sorted(remaining, key=lambda row: row["run_id"])
+                            or not _run_lease_reboot_proved(root, group, receipt)):
+                        fail("RUN_LEASE_REBOOT_UNPROVED", component="run-lease", phase="run-recovery",
+                             detail="Preserve the records. After an authorized Mac restart, use Doctor update recover. "
+                                    "If the earlier boot cannot be proved, collect diagnostics.")
+                    checked_missing.add(holder)
+                recovered.append(_archive_leased_run(root, record, missing_holder=holder))
+                continue
+            try:
+                # st_dev can change across restarts, so it only identifies a lease of the current boot.
+                expected = (lease["device"] if record["boot_id"] == boot_id() else os.fstat(fd).st_dev, lease["inode"])
+                native.checked_lease(holder, fd, expected)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    if stopped:
+                        fail("NATIVE_CLEANUP_UNCONFIRMED", component="run-lease", phase="run-recovery")
+                    continue
+                native.checked_lease(holder, fd, expected)
+                recovered.append(_archive_leased_run(root, record))
+            finally:
+                os.close(fd)
+        except (OSError, ValueError, native.NativeProtocolError):
+            fail("NATIVE_OWNER_UNCERTAIN", component="run-lease", phase="run-recovery")
+    return recovered
+
+
+def missing_run_leases(root: Path) -> dict:
+    """Diagnose missing paths without writing records, probing locks or starting services."""
+    from .errors import InstallerError
+
+    try:
+        groups = {}
+        for row in service_records(root, None):
+            if row["schema_version"] == 2:
+                groups.setdefault(_run_lease_path(root, row), []).append(row)
+        missing = [group for holder, group in groups.items() if _run_lease_absent(holder)]
+        if not missing:
+            return {}
+    except (OSError, ValueError, InstallerError):
+        return {}
+    result = {"missing": len(missing), "requires_restart": 0, "eligible_after_restart": 0, "unverified": 0}
+    try:
+        boot = boot_id()
+        receipt = _current_pair_receipt(root)
+        for group in missing:
+            observed_boots = {row["boot_id"] for row in group}
+            if observed_boots == {boot}:
+                result["requires_restart"] += 1
+            elif receipt is not None and _run_lease_reboot_proved(root, group, receipt):
+                result["eligible_after_restart"] += 1
+    except (OSError, ValueError, InstallerError):
+        pass
+    result["unverified"] = result["missing"] - result["requires_restart"] - result["eligible_after_restart"]
+    return result
 
 
 def _live_mail_workers() -> list[int] | None:
@@ -618,19 +839,6 @@ def _live_mail_workers() -> list[int] | None:
         if pid.isdigit() and int(pid) != os.getpid() and any(marker in command for marker in _MAIL_WORKER_MARKERS):
             found.append(int(pid))
     return found
-
-
-def _mail_disabled(root: Path) -> bool:
-    """The mail module must be explicitly off (absent file means the default, off). An unreadable configuration refuses."""
-    path = root / "config/mail-classification.toml"
-    if not path.exists() and not path.is_symlink():
-        return True
-    try:
-        if path.is_symlink():
-            return False
-        return tomllib.loads(path.read_text(encoding="utf-8")).get("mail", {}).get("enabled", False) is not True
-    except (OSError, ValueError):
-        return False
 
 
 class _HeldLocks:
@@ -736,7 +944,8 @@ def recover_unclean_runs(root: Path, *, raw_jobs, bootout, plist_path: Path | No
     It needs the exclusive transaction lock of the authenticated installer."""
     from .errors import fail
     native = lifetime_module()
-    records = [r for r in service_records(root, None) if r["phase"] == "unclean" and r["role"] == "mail"]
+    records = [r for r in service_records(root, None)
+               if r["schema_version"] == 1 and r["phase"] == "unclean" and r["role"] == "mail"]
     if not records:
         return []
     label = next(l for l, role in JOB_ROLES.items() if role == "mail")
@@ -923,6 +1132,41 @@ def process_gone(identity: dict) -> bool:
         return False
 
 
+def _child_pids(pid: int) -> list[int]:
+    library = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+    library.proc_listchildpids.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+    values = (ctypes.c_int * 64)()
+    ctypes.set_errno(0)
+    if library.proc_listchildpids(pid, values, ctypes.sizeof(values)) <= 0 and ctypes.get_errno():
+        raise OSError(ctypes.get_errno(), "proc_listchildpids")
+    return [value for value in values if value > 0]
+
+
+def mail_run_open_this_boot(root: Path) -> bool:
+    """A service of the current boot may be alive only while one of its records is not clean."""
+    current = boot_id()
+    return any(row["boot_id"] == current and not (row["phase"] == "clean" and row["cleanup_confirmed"])
+               for row in service_records(root, "mail"))
+
+
+def waiting_retry_manager(root: Path, launcher: dict) -> dict | None:
+    """The idle helper of a launcher that sleeps before retrying a refused start; None when it may own a service."""
+    native = lifetime_module()
+    if mail_run_open_this_boot(root):
+        return None
+    try:
+        children = _child_pids(launcher["pid"])
+        if len(children) != 1 or _child_pids(children[0]):
+            return None
+        manager = native.process_identity(children[0])
+    except (OSError, native.NativeProtocolError):
+        return None
+    if (manager["ppid"] != launcher["pid"] or manager["uid"] != os.getuid()
+            or manager["executable"] != str(lifecycle_executable(root, minimal=True))):
+        return None
+    return manager
+
+
 def recover_cli_runs(root: Path, records: list[dict]) -> list[dict]:
     """Retire abandoned commands under the install lock, before switching releases."""
     from .errors import fail
@@ -1064,8 +1308,10 @@ def render_launcher(template: str, *, native: bool, bundle: Path | None = None, 
     executable = executable or (bundle or Path.home() / "Applications/ZeroSpace.app") / "Contents/MacOS/ZeroSpace"
     if template.count("__ZEROSPACE_LAUNCH_PROFILE__") != 1 or template.count("__NATIVE_EXECUTABLE__") != 1:
         raise ValueError("invalid_launcher_template")
+    permissions_host = (bundle or Path.home() / "Applications/ZeroSpace.app") / "Contents/MacOS/ZeroSpace"
     return template.replace("__ZEROSPACE_LAUNCH_PROFILE__", "native_wrapper_v1" if native else "legacy").replace(
-        "__NATIVE_EXECUTABLE__", shlex.quote(str(executable)))
+        "__NATIVE_EXECUTABLE__", shlex.quote(str(executable))).replace(
+        "__LICENSE_EXECUTABLE__", shlex.quote(str(permissions_host)))
 
 
 def lifetime_module():
@@ -1117,7 +1363,8 @@ def classify_cli(arguments: list[str]) -> str:
         return "EX"
     if arguments[:2] == ["messaging", "send"]:
         options = {arg.partition("=")[0] for arg in arguments[2:] if arg.startswith("-")}
-        internal = {"--to", "--message", "--message-file", "--reference", "--attachment", "--confirm", "--assignment", "--skill", "--json"}
+        internal = {"--to", "--message", "--message-file", "--reference", "--attachment", "--confirm", "--assignment", "--skill", "--json",
+                    "--after-turn", "--model", "--thinking", "--conversation-subject", "--return-message", "--return-model", "--return-thinking"}
         if options <= internal and ("--confirm" in options or
                                     ("--to" in options and options & {"--message", "--message-file"})):
             return "SH"
@@ -1132,6 +1379,9 @@ def classify_cli(arguments: list[str]) -> str:
         return "EX" if arguments[2:3] == ["recover"] else "USAGE"
     if arguments[:2] == ["channel", "reply-once"]:
         return "EX"
+    if arguments[:2] == ["channel", "people"]:
+        # Match ZSClassify. The directory serializes its own edits under SH.
+        return "SH" if len(arguments) >= 3 and arguments[2] in PEOPLE_OPERATIONS else "USAGE"
     if command == "channel" and len(arguments) >= 3:
         operation, channel = arguments[1:3]
         if channel not in {"imessage", "whatsapp"}:
@@ -1197,7 +1447,7 @@ def verify_host_product_pair(root: Path, receipt: dict, *, metadata: dict | None
     No digest cache or unchecked environment promise supplies this authority.
     """
     from .errors import fail
-    from .metadata import read_metadata, sha256_file, tree_digest
+    from .metadata import matches_component_tree, read_metadata, sha256_file
     metadata = read_metadata(root) if metadata is None else metadata
     try:
         assets = metadata["release_assets"]
@@ -1223,7 +1473,7 @@ def verify_host_product_pair(root: Path, receipt: dict, *, metadata: dict | None
             raise ValueError()
         for name in ("app", "bin", "toolchain"):
             component = metadata["installed_components"][name]
-            if component["path"] != name or tree_digest(root / name) != component["sha256"]:
+            if component["path"] != name or not matches_component_tree(root / name, name, component["sha256"]):
                 raise ValueError()
     except (OSError, ValueError, KeyError, TypeError):
         fail("HOST_PRODUCT_MISMATCH", component="native_app", phase="pair")
@@ -1236,7 +1486,7 @@ PERMIT_FIELDS = {"schema_version", "operation_id", "owner_identity", "reason", "
 
 def installed_pair(root: Path, *, metadata: dict | None = None) -> dict:
     """A transaction snapshot always verifies bytes, including in a borrower."""
-    from .metadata import read_metadata, tree_digest, sha256_file
+    from .metadata import matches_component_tree, read_metadata, sha256_file
     from .errors import fail
     metadata = read_metadata(root) if metadata is None else metadata
     native = launcher_is_native(root)
@@ -1249,7 +1499,7 @@ def installed_pair(root: Path, *, metadata: dict | None = None) -> dict:
         try:
             for name in ("app", "bin", "toolchain"):
                 component = metadata["installed_components"][name]
-                if component["path"] != name or tree_digest(root / name) != component["sha256"]:
+                if component["path"] != name or not matches_component_tree(root / name, name, component["sha256"]):
                     raise ValueError()
             installer = [a for a in metadata["release_assets"] if a["id"] == "installer"]
             if len(installer) != 1 or sha256_file(root / "app/zerospace_installer.pyz") != installer[0]["sha256"]:
@@ -1293,13 +1543,13 @@ def require_replaceable_tree_idle(root: Path, *, legacy: bool, extra_roots=(),
                         managed.add(identity["pid"])
                 except (OSError, KeyError, ValueError, native.NativeProtocolError):
                     pass
-        # The gateway's own PID is accepted only with its exact managed Node
-        # executable. Its pause path performs the stronger launchd check.
+        # The gateway remains a separate job. A stale PID marker is no license
+        # to exempt some other process using the product tree.
         try:
             gateway = root / "state/model-gateway"
             pid = int((gateway / "bridge.pid").read_text().strip())
-            value = native.process_identity(pid)
-            if value["uid"] == os.getuid() and value["executable"] == str((root / "toolchain/node/bin/node").resolve(strict=True)):
+            from .abandoned_runs import _independent_gateway
+            if _independent_gateway(root, pid):
                 managed.add(pid)
         except (OSError, KeyError, ValueError, native.NativeProtocolError):
             pass
@@ -1408,6 +1658,30 @@ def inspect_retirement(root: Path, *, prepared: dict | None = None, adopting_bun
     return [] if fresh else verified
 
 
+def latest_removal_receipt(root, paths, *, eligible=None):
+    """Select one current removal, keeping all historical receipts verifiable."""
+    from .transaction import validate_removal_receipt
+    from .errors import fail
+    if not 1 <= len(paths) <= 32:
+        fail("UNINSTALL_INCOMPLETE", component="retirement-order", phase="inspection")
+    ordered = []
+    for path in paths:
+        authority = validate_removal_receipt(root, path)
+        try:
+            committed = datetime.fromisoformat(authority["committed_at"].replace("Z", "+00:00"))
+            started = datetime.strptime(authority["transaction_id"].split("-", 1)[0], "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+            if committed.utcoffset().total_seconds() != 0 or committed < started:
+                raise ValueError()
+        except (ValueError, AttributeError):
+            fail("UNINSTALL_INCOMPLETE", component="retirement-order", phase="inspection")
+        ordered.append((committed, started, path.name, authority))
+    latest = max(ordered, key=lambda row: row[0])
+    if (sum(row[0] == latest[0] for row in ordered) != 1
+            or latest[1] != max(row[1] for row in ordered) or (eligible is not None and latest[2] not in eligible)):
+        fail("UNINSTALL_INCOMPLETE", component="retirement-order", phase="inspection")
+    return latest[2], latest[3]
+
+
 def recognize_reinstallation(root: Path, manifest, pin: str | None, *, test_mode: bool) -> list[str]:
     """Validate existing retirement authority before preparation/materialization.
 
@@ -1415,7 +1689,7 @@ def recognize_reinstallation(root: Path, manifest, pin: str | None, *, test_mode
     Historical receipts never override an active installed product.
     """
     from .cli import _launchagent_paths, _list_jobs_present, channel_admin
-    from .transaction import current_lock, validate_removal_receipt
+    from .transaction import current_lock
     from .errors import fail
     metadata = root / "config/installed-release.json"
     if list(root.parent.glob(".ZeroSpace.uninstall-inventory.*.json")):
@@ -1447,32 +1721,14 @@ def recognize_reinstallation(root: Path, manifest, pin: str | None, *, test_mode
         receipts = inspect_retirement(root, prepared=prepared, adopting_bundle=prepared is None and native_bundle(root).is_dir())
         if not receipts:
             return []
-        # Existing receipts retain history. Empty/equal cleanup evidence can
-        # match several cycles, so eligibility belongs to the latest durable
-        # removal, not every historical predecessor. Refuse ambiguous ordering
-        # or a latest receipt whose cleanup projection does not match today.
-        ordered = []
-        for path in paths:
-            authority = validate_removal_receipt(root, path)
-            try:
-                committed = datetime.fromisoformat(authority["committed_at"].replace("Z", "+00:00"))
-                started = datetime.strptime(authority["transaction_id"].split("-", 1)[0], "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
-                if committed.utcoffset().total_seconds() != 0 or committed < started:
-                    raise ValueError()
-            except (ValueError, AttributeError):
-                fail("UNINSTALL_INCOMPLETE", component="retirement-order", phase="reinstall")
-            ordered.append((committed, started, path.name, authority))
-        latest = max(ordered, key=lambda row: row[0])
-        if (sum(row[0] == latest[0] for row in ordered) != 1
-                or latest[1] != max(row[1] for row in ordered) or latest[2] not in receipts):
-            fail("UNINSTALL_INCOMPLETE", component="retirement-order", phase="reinstall")
-        pair = latest[3]["predecessor"]["pair"]
+        latest, receipt = latest_removal_receipt(root, paths, eligible=receipts)
+        pair = receipt["predecessor"]["pair"]
         if manifest is not None and pair is not None:
             previous = pair["release_id"]
             if previous == manifest.release_id:
                 if pair["manifest_sha256"] != pin:
                     fail("manifest_invalid", component="release_id", phase="reinstall")
-    return [latest[2]]
+    return [latest]
 
 
 def validate_observations(value: object) -> dict:

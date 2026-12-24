@@ -20,7 +20,7 @@ import time
 import tomllib
 import zipfile
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 from . import INSTALLER_VERSION
 from . import channel_admin
@@ -29,7 +29,7 @@ from .errors import InstallerError, fail
 from .extract import extract_tar, validate_macho_arm64
 from .logging import EventLogger
 from .manifest import Asset, Manifest, ensure_platform, load_and_validate_manifest, newer_release
-from .metadata import NOT_INSTALLED, atomic_write_json, audio_component_expected, read_metadata, sha256_file, tree_digest
+from .metadata import NOT_INSTALLED, atomic_write_json, audio_component_expected, read_metadata, remove_staged_runtime_caches, sha256_file, tree_digest
 from .preflight import _read_json_object, channel_state, ffmpeg_capability, legacy_delivery_gate, legacy_delivery_preflight, operational_checks, task_document_valid, task_v1_checks, routing_integrity_check, routing_operational_check, routing_summary
 from .transaction import Transaction, TransactionLock, pending_journals, recover_pending, transaction_active
 from . import skills
@@ -64,6 +64,41 @@ TEST_VARIABLES = {
     "ZEROSPACE_TEST_CODEX_INSTALLED",
     "ZEROSPACE_TEST_GUI_AUTO_CLICK", "ZEROSPACE_TEST_CODEX_DESKTOP",
 }
+
+
+def _add_people_arguments(parser):
+    from .app_host import PEOPLE_OPERATIONS
+
+    commands = parser.add_subparsers(dest="people_operation", required=True)
+    for operation in PEOPLE_OPERATIONS:
+        child = commands.add_parser(operation, allow_abbrev=False)
+        child.add_argument("--json", action="store_true")
+        if operation in {"list", "find", "add", "update"}:
+            child.add_argument("--role", choices=("owner", "user"))
+        if operation == "find":
+            child.add_argument("--query", required=True)
+        if operation not in {"list", "find", "policy"}:
+            child.add_argument("--authorization", required=True)
+        if operation in {"set-routine", "grant", "withdraw"}:
+            child.add_argument("--routine", required=True)
+        if operation == "set-routine":
+            inputs = child.add_mutually_exclusive_group(required=True)
+            inputs.add_argument("--input", dest="channels", choices=("imessage", "whatsapp", "mail"), action="append")
+            inputs.add_argument("--suspend", dest="channels", action="store_const", const=[])
+        if operation == "set-input":
+            child.add_argument("--channel", choices=("imessage", "whatsapp", "mail"), required=True)
+            child.add_argument("--account")
+            child.add_argument("--enabled", choices=("yes", "no"), required=True)
+        if operation in {"update", "link", "unlink", "revoke", "grant", "withdraw"}:
+            child.add_argument("--person", required=True)
+        if operation in {"add", "update"}:
+            child.add_argument("--name")
+        if operation == "update":
+            child.add_argument("--primary", action="store_true")
+        if operation in {"add", "link", "unlink"}:
+            child.add_argument("--channel", choices=("imessage", "whatsapp", "mail"), required=operation != "add")
+            child.add_argument("--identity", required=operation != "add")
+            child.add_argument("--account")
 
 
 def _test_mode() -> bool:
@@ -331,7 +366,7 @@ def _legacy_or_first_install(root: Path, manifest: Manifest | None, *, test_mode
             raise ValueError
         legacy_python = root / "app/venv/bin/python"
         probe = "import importlib.metadata as m,json;print(json.dumps({n:m.version(n) for n in ('zerospace-connect','mlx','mlx-whisper')},sort_keys=True))"
-        result = subprocess.run([str(legacy_python), "-B", "-I", "-s", "-E", "-c", probe], capture_output=True, text=True, timeout=30, check=False)
+        result = subprocess.run([str(legacy_python), "-B", "-X", "pycache_prefix=/dev/null", "-I", "-s", "-E", "-c", probe], capture_output=True, text=True, timeout=30, check=False)
         expected_versions = {"mlx": "0.32.2", "mlx-whisper": "0.4.3", "zerospace-connect": "0.1.0"}
         if result.returncode != 0 or json.loads(result.stdout) != expected_versions:
             raise ValueError
@@ -401,6 +436,9 @@ def _mark_private_bin_executables(directory: Path, toolchain_root: Path) -> None
 
 
 def _normalize_replaceable_modes(root: Path) -> None:
+    from zerospace_models.registration import EXECUTABLE
+
+    gateway_executable = root / "app" / EXECUTABLE
     for tree_name in ("app", "bin", "toolchain"):
         tree = root / tree_name
         for path in [tree, *tree.rglob("*")]:
@@ -410,7 +448,8 @@ def _normalize_replaceable_modes(root: Path) -> None:
                 os.chmod(path, 0o700)
             elif path.is_file():
                 kit_executable = (root / "app/task-devkit") in path.parents and path.stat().st_mode & 0o111
-                os.chmod(path, 0o755 if kit_executable else 0o644)
+                # This nested bundle executable has already passed stage signature checks.
+                os.chmod(path, 0o755 if kit_executable or path == gateway_executable else 0o644)
     _mark_private_bin_executables(root / "toolchain/python/bin", root / "toolchain/python")
     _mark_private_bin_executables(root / "toolchain/node/bin", root / "toolchain/node")
     executable_dirs = (root / "bin", root / "toolchain/ffmpeg/bin", root / "app/venv/bin", root / "app/libexec")
@@ -419,12 +458,14 @@ def _normalize_replaceable_modes(root: Path) -> None:
             for path in directory.iterdir():
                 if path.is_file() and not path.is_symlink():
                     os.chmod(path, 0o755)
-    memory_launcher = root / "app/workspace/skills/zerospace-memory/scripts/zerospace-memory"
-    if memory_launcher.is_file() and not memory_launcher.is_symlink():
-        memory_launcher.chmod(0o755)
-    task_launcher = root / "bin/zerospace-task"
-    if task_launcher.is_file() and not task_launcher.is_symlink():
-        os.chmod(task_launcher, 0o700)
+    for name in skills.WORKSPACE_LAUNCHERS:
+        launcher = root / "app/workspace/skills" / name / "scripts" / name
+        if launcher.is_file() and not launcher.is_symlink():
+            launcher.chmod(0o755)
+    for name in ("zerospace-task", "zerospace-data"):
+        launcher = root / "bin" / name
+        if launcher.is_file() and not launcher.is_symlink():
+            os.chmod(launcher, 0o700)
 
 
 def _prepare_development_kit(app, python, *, test_mode):
@@ -451,12 +492,12 @@ def _prepare_development_kit(app, python, *, test_mode):
         interpreter = str(reference / "bin/python3.13")
         wheels = kit / "wheels"
         pip_wheel, = wheels.glob("pip-*.whl")
-        _run([interpreter, "-B", "-I", "-c",
+        _run([interpreter, "-B", "-X", "pycache_prefix=/dev/null", "-I", "-c",
               "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('pip',run_name='__main__')",
               str(pip_wheel), "--isolated", "--disable-pip-version-check", "install", "--upgrade",
               "--no-cache-dir", "--no-compile", "--no-index", "--find-links", str(wheels),
-              "pip", "pytest", "numpy"], code="python_invalid", component="task-wheels")
-        _run([interpreter, "-B", "-I", "-c", "import pip, pytest, numpy"], code="python_invalid", component="task-python")
+              "pip", "pytest", "numpy", "PyYAML==6.0.3"], code="python_invalid", component="task-wheels")
+        _run([interpreter, "-B", "-X", "pycache_prefix=/dev/null", "-I", "-c", "import pip, pytest, numpy, yaml"], code="python_invalid", component="task-python")
 
 
 def _prepare_stage(manifest: Manifest, acquired: dict[str, Path], workspace: Path, root: Path, *, test_mode: bool, native_profile: bool | None = None) -> tuple[Path, dict[str, Path]]:
@@ -486,7 +527,7 @@ def _prepare_stage(manifest: Manifest, acquired: dict[str, Path], workspace: Pat
     bootstrap_asset = manifest.asset(manifest.raw["bootstrap"]["asset"])
     shutil.copyfile(acquired[bootstrap_asset.id], app / "zerospace-bootstrap.sh")
     os.chmod(app / "zerospace-bootstrap.sh", 0o644)
-    from .app_host import launcher_is_native, render_launcher, lifecycle_executable, MINIMAL_HOST_VERSION
+    from .app_host import launcher_is_native, native_bundle, render_launcher, lifecycle_executable, MINIMAL_HOST_VERSION
     native_profile = launcher_is_native(root) if native_profile is None else native_profile
     minimal = native_profile and manifest.asset("native-host-source").version == MINIMAL_HOST_VERSION
     if minimal:
@@ -497,7 +538,16 @@ def _prepare_stage(manifest: Manifest, acquired: dict[str, Path], workspace: Pat
                 fail("preflight_failed", component="installed-layout", phase="native-services")
             # The archive extractor creates regular files with mode 0600.
             helper.chmod(0o755)
+    from zerospace_models import registration as gateway_registration
+    try:
+        if gateway_registration.check_bundle(app, require_executable=False):
+            (app / gateway_registration.EXECUTABLE).chmod(0o755)
+            _run(['/usr/bin/codesign', '--verify', '--strict', str(app / gateway_registration.BUNDLE)],
+                 timeout=15, code='preflight_failed', component='model-gateway')
+    except gateway_registration.RegistrationError as exc:
+        fail('preflight_failed', component='model-gateway', phase='stage', detail=str(exc))
     wrapper = render_launcher(_resource_bytes("zerospace.in").decode(), native=native_profile,
+                              bundle=native_bundle(root) if native_profile else None,
                               executable=lifecycle_executable(root, minimal=minimal) if native_profile else None)
     (binary / "zerospace").write_text(wrapper, encoding="utf-8")
     os.chmod(binary / "zerospace", 0o755)
@@ -637,11 +687,11 @@ def _preflight_staged(staged: Path, manifest: Manifest, acquired: dict[str, Path
                 validate_macho_arm64(executable)
             except InstallerError as exc:
                 fail(code, component=component, phase="preflight", detail=exc.detail)
-        _capture([str(python), "-B", "-I", "-s", "-E", "--version"], expected="Python 3.13.15", code="python_invalid", component="python")
+        _capture([str(python), "-B", "-X", "pycache_prefix=/dev/null", "-I", "-s", "-E", "--version"], expected="Python 3.13.15", code="python_invalid", component="python")
         _capture([str(node), "--version"], expected="v24.21.0", code="node_invalid", component="node")
         _capture([str(node), "-p", "process.arch"], expected="arm64", code="node_invalid", component="node-architecture")
         _capture([str(npm), "--version"], expected="11.19.0", code="npm_invalid", component="npm", env={"PATH": f"{node.parent}:/usr/bin:/bin", "HOME": str(staged / "empty-home")})
-        python_probe = subprocess.run([str(python), "-B", "-I", "-s", "-E", "-c", "import json,platform,sys;print(json.dumps([sys.executable,sys.prefix,sys.base_prefix,platform.machine()]))"], capture_output=True, text=True, timeout=30, check=False)
+        python_probe = subprocess.run([str(python), "-B", "-X", "pycache_prefix=/dev/null", "-I", "-s", "-E", "-c", "import json,platform,sys;print(json.dumps([sys.executable,sys.prefix,sys.base_prefix,platform.machine()]))"], capture_output=True, text=True, timeout=30, check=False)
         node_probe = subprocess.run([str(node), "-p", "process.execPath"], capture_output=True, text=True, timeout=30, check=False)
         try:
             python_values = json.loads(python_probe.stdout)
@@ -665,6 +715,8 @@ def _preflight_staged(staged: Path, manifest: Manifest, acquired: dict[str, Path
     wheel_assets = {asset.name: asset for asset in manifest.assets if asset.compression == "wheel"}
     for package in packages:
         if not isinstance(package, dict) or package.get("filename") not in wheel_assets or wheel_assets[package["filename"]].sha256 != package.get("sha256"):
+            fail("python_lock_invalid", component="python-lock", phase="preflight")
+        if package.get("scope") == "core" and not wheel_assets[package["filename"]].required:
             fail("python_lock_invalid", component="python-lock", phase="preflight")
     _validate_node_evidence(staged, manifest, acquired, test_mode=test_mode)
     plugin = staged / "app.new/whatsapp_baileys"
@@ -703,7 +755,7 @@ def _preflight_staged(staged: Path, manifest: Manifest, acquired: dict[str, Path
             ensure(install_root, probe_root, source=source, manifest=manifest, test_mode=test_mode, logger=logger)
         _run(
             [
-                str(probe_root / "app/venv/bin/python"), "-B", "-I", "-s", "-E", "-c",
+                str(probe_root / "app/venv/bin/python"), "-B", "-X", "pycache_prefix=/dev/null", "-I", "-s", "-E", "-c",
                 "import importlib.util; assert importlib.util.find_spec('zerospace_task') is not None; assert importlib.util.find_spec('zerospace_tasks') is None",
             ],
             timeout=30,
@@ -740,20 +792,20 @@ def _write_project_entrypoints(root: Path) -> None:
     """Keep console scripts isolated and immutable, including child interpreters."""
     modules = {
         "zerospace-task": "zerospace_task.cli",
+        "zerospace-data": "zerospace_data.cli",
         "zerospace-imessage-bridge": "zerospace_messaging.imessage_service",
         "zerospace-whatsapp-bridge": "zerospace_messaging.whatsapp_service",
-        "zerospace-simulate-imessage": "zerospace_messaging.simulate_imessage_inbound",
     }
     for name, module in modules.items():
         script = root / "app/venv/bin" / name
-        task_root_args = '--install-root "$R" ' if name == "zerospace-task" else ""
+        task_root_args = '--install-root "$R" ' if name in {"zerospace-task", "zerospace-data"} else ""
         body = (
             '#!/bin/sh\nset -eu\n'
             'R=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd -P)\n'
             'export PYTHONDONTWRITEBYTECODE=1\n'
             'export ZEROSPACE_INSTALL_ROOT="$R"\n'
             'export ZEROSPACE_BRIDGE_RUNTIME_ROOT="$R/state/shared"\n'
-            f'exec "$R/app/venv/bin/python" -B -I -s -E -c '
+            f'exec "$R/app/venv/bin/python" -B -X pycache_prefix=/dev/null -I -s -E -c '
             f"'import sys; sys.argv[0] = \"{name}\"; from {module} import main; raise SystemExit(main())' {task_root_args}\"$@\"\n"
         )
         script.write_text(body, encoding="utf-8")
@@ -779,10 +831,17 @@ def _write_project_entrypoints(root: Path) -> None:
         'done\n'
         'SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd -P)\n'
         'Z=$(CDPATH= cd -- "$SELF_DIR/.." && pwd -P)\n'
-        'exec "$Z/app/venv/bin/python" -B -I -s -E -m zerospace_task.cli --install-root "$Z" "$@"\n',
+        'if [ -n "${ZEROSPACE_SIMULATOR:-}" ]; then\n'
+        '    "$Z/app/venv/bin/python" -B -X pycache_prefix=/dev/null -I -m zerospace_messaging.simulator_transport zerospace-task "$@" && exit 0 || code=$?\n'
+        '    [ "$code" -eq 125 ] || exit "$code"\n'
+        'fi\n'
+        'exec "$Z/app/venv/bin/python" -B -X pycache_prefix=/dev/null -I -s -E -m zerospace_task.cli --install-root "$Z" "$@"\n',
         encoding="utf-8",
     )
     task_script.chmod(0o700)
+    data_script = root / "bin/zerospace-data"
+    shutil.copyfile(root / "app/skills/zerospace-data/scripts/zerospace-data", data_script)
+    data_script.chmod(0o700)
 
 
 def _claude_sdk_requirements(manifest: Manifest, acquired: dict[str, Path], wheel_assets, *, test_mode: bool) -> dict[str, str]:
@@ -810,6 +869,20 @@ def _claude_sdk_requirements(manifest: Manifest, acquired: dict[str, Path], whee
     return out
 
 
+def _python_runtime_packages(packages, by_filename):
+    core = [package for package in packages if package.get("scope") == "core"]
+    whisper = [package for package in packages if package.get("scope") != "core"]
+    present_whisper = [package for package in whisper if package["filename"] in by_filename]
+    if present_whisper and len(present_whisper) != len(whisper):
+        fail("python_lock_invalid", component="python-lock", phase="install")
+    runtime_wheels = [*core, *present_whisper]
+    for package in runtime_wheels:
+        asset = by_filename.get(package["filename"])
+        if not asset or asset.sha256 != package["sha256"]:
+            fail("python_lock_invalid", component=package.get("name", "wheel"), phase="install")
+    return runtime_wheels, bool(present_whisper)
+
+
 def _finalize_runtime(root: Path, staged: Path, manifest: Manifest, acquired: dict[str, Path], *, test_mode: bool) -> None:
     python = root / "toolchain/python/bin/python3.13"
     if not python.exists():
@@ -817,7 +890,7 @@ def _finalize_runtime(root: Path, staged: Path, manifest: Manifest, acquired: di
         if candidates:
             python = candidates[0]
     venv = root / "app/venv"
-    _run([str(python), "-B", "-I", "-s", "-E", "-m", "venv", "--without-pip", str(venv)], timeout=120, code="python_invalid", component="python")
+    _run([str(python), "-B", "-X", "pycache_prefix=/dev/null", "-I", "-s", "-E", "-m", "venv", "--without-pip", str(venv)], timeout=120, code="python_invalid", component="python")
     wheelhouse = staged / "verified-wheels"
     wheelhouse.mkdir(mode=0o700)
     app_wheels = list((root / "app").glob("*.whl"))
@@ -840,16 +913,9 @@ def _finalize_runtime(root: Path, staged: Path, manifest: Manifest, acquired: di
     if not test_mode and len(packages) != 35:
         fail("python_lock_invalid", component="python-lock", phase="install")
     by_filename = {asset.name: asset for asset in wheel_assets if asset.id.startswith("wheel-")}
-    # Whisper runtime wheels are all-or-nothing: without them the Apple path installs only the project wheel.
-    runtime_wheels = [package for package in packages if package["filename"] in by_filename]
-    if runtime_wheels and len(runtime_wheels) != len(packages):
-        fail("python_lock_invalid", component="python-lock", phase="install")
-    whisper_runtime = bool(runtime_wheels)
+    runtime_wheels, whisper_runtime = _python_runtime_packages(packages, by_filename)
     requirements: list[str] = []
-    for package in packages if whisper_runtime else ():
-        asset = by_filename.get(package["filename"])
-        if not asset or asset.sha256 != package["sha256"]:
-            fail("python_lock_invalid", component=package.get("name", "wheel"), phase="install")
+    for package in runtime_wheels:
         requirements.append(f"{package['name']}=={package['version']} --hash=sha256:{package['sha256']}")
     for path in app_wheels:
         requirements.append(f"zerospace-connect=={manifest.zerospace_version} --hash=sha256:{sha256_file(path)}")
@@ -863,7 +929,7 @@ def _finalize_runtime(root: Path, staged: Path, manifest: Manifest, acquired: di
     requirements_path = staged / "install-requirements.txt"
     requirements_path.write_text("\n".join(sorted(requirements)) + "\n", encoding="utf-8")
     launcher = [
-        str(venv / "bin/python"), "-B", "-I", "-s", "-E", "-c",
+        str(venv / "bin/python"), "-B", "-X", "pycache_prefix=/dev/null", "-I", "-s", "-E", "-c",
         "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('pip',run_name='__main__')",
         str(pip_wheel),
     ]
@@ -878,7 +944,7 @@ def _finalize_runtime(root: Path, staged: Path, manifest: Manifest, acquired: di
         expected_distributions["zerospace-connect"] = manifest.zerospace_version
         probe_code = "import importlib.metadata as m,json,re,site,sys;norm=lambda s:re.sub(r'[-_.]+','-',s).lower();print(json.dumps({'distributions':{norm(d.metadata['Name']):d.version for d in m.distributions()},'prefix':sys.prefix,'user_site':site.getusersitepackages(),'paths':sys.path},sort_keys=True))"
         try:
-            probe = subprocess.run([str(venv / "bin/python"), "-B", "-I", "-s", "-E", "-c", probe_code], capture_output=True, text=True, timeout=120, check=False)
+            probe = subprocess.run([str(venv / "bin/python"), "-B", "-X", "pycache_prefix=/dev/null", "-I", "-s", "-E", "-c", probe_code], capture_output=True, text=True, timeout=120, check=False)
             payload = json.loads(probe.stdout)
             valid = (
                 probe.returncode == 0
@@ -892,8 +958,8 @@ def _finalize_runtime(root: Path, staged: Path, manifest: Manifest, acquired: di
         if not valid:
             fail("python_lock_invalid", component="installed-distributions", phase="preflight")
         if whisper_runtime:
-            _run([str(venv / "bin/python"), "-B", "-I", "-s", "-E", "-c", "import mlx,mlx_whisper,numpy,torch,tiktoken"], timeout=120, code="python_lock_invalid", component="runtime-imports")
-    _run([str(venv / "bin/python"), "-B", "-I", "-s", "-E", "-c",
+            _run([str(venv / "bin/python"), "-B", "-X", "pycache_prefix=/dev/null", "-I", "-s", "-E", "-c", "import mlx,mlx_whisper,numpy,torch,tiktoken"], timeout=120, code="python_lock_invalid", component="runtime-imports")
+    _run([str(venv / "bin/python"), "-B", "-X", "pycache_prefix=/dev/null", "-I", "-s", "-E", "-c",
           "import claude_agent_sdk,pathlib,sys;p=pathlib.Path(claude_agent_sdk.__file__).parent/'_bundled'/'claude';"
           "sys.exit(1 if p.exists() else 0)"], timeout=120, code="python_lock_invalid", component="claude-sdk")
     for path in app_wheels:
@@ -904,7 +970,7 @@ def _finalize_runtime(root: Path, staged: Path, manifest: Manifest, acquired: di
         "assert importlib.util.find_spec('zerospace_tasks') is None"
     )
     _run(
-        [str(venv / "bin/python"), "-B", "-I", "-s", "-E", "-c", package_probe],
+        [str(venv / "bin/python"), "-B", "-X", "pycache_prefix=/dev/null", "-I", "-s", "-E", "-c", package_probe],
         timeout=30,
         code="python_lock_invalid",
         component="task-package",
@@ -912,6 +978,7 @@ def _finalize_runtime(root: Path, staged: Path, manifest: Manifest, acquired: di
     _write_project_entrypoints(root)
     if (root / "toolchain/ffmpeg/bin/ffmpeg").exists():
         ffmpeg_capability(root / "toolchain/ffmpeg/bin/ffmpeg", staged)
+    remove_staged_runtime_caches(root)
     _normalize_replaceable_modes(root)
 
 
@@ -947,6 +1014,8 @@ def _render_plists(root: Path, *, test_mode: bool, directory: Path, native_profi
             role = JOB_ROLES[label]
             if role == "mail" and supervised and not minimal:
                 payload["KeepAlive"] = False  # failure stays visible; no launchd restart loop
+            elif role == "mail" and supervised:
+                payload["ThrottleInterval"] = 120  # fallback when neither Python nor the lifecycle helper can start
             payload["WorkingDirectory"] = str(root)
             if role == "node":
                 payload["EnvironmentVariables"]["ZEROSPACE_NATIVE_LAUNCH_MODE"] = "native_wrapper_v1"
@@ -1094,10 +1163,15 @@ def _list_jobs_present(root: Path, *, test_mode: bool, timeout: float = 20.0) ->
 
 def _recover_native_runs(root: Path, *, test_mode: bool, explicit: bool = False) -> list[dict]:
     """Reconcile command and service owners under the install lock."""
-    from .app_host import service_records, recover_cli_runs, recover_unclean_runs, validate_job_plist, describe_job
-    from .abandoned_runs import recover as recover_abandoned
+    from .app_host import service_records, recover_cli_runs, recover_leased_runs, recover_unclean_runs, validate_job_plist, describe_job
+    from .abandoned_runs import ARCHIVE, recover as recover_abandoned
     records = service_records(root, None)
-    recovered = recover_cli_runs(root, records)
+    recovered = recover_leased_runs(root, records, allow_prior_boot=explicit)
+    records = [row for row in records if row["schema_version"] == 1]
+    recovered += recover_cli_runs(root, records)
+    legacy_abandoned = (root / ARCHIVE).is_dir() and (root / "state/services/status.json").is_file()
+    if not legacy_abandoned and not any(row["role"] != "cli" and row["phase"] != "clean" for row in records):
+        return recovered
     from .app_host import boot_id
     earlier_boot = any(row["role"] != "cli" and row["phase"] != "clean" and row["boot_id"] != boot_id() for row in records)
     if not explicit and not earlier_boot and not any(row["role"] != "cli" and row["phase"] in {"stopping", "unclean"} for row in records):
@@ -1106,13 +1180,20 @@ def _recover_native_runs(root: Path, *, test_mode: bool, explicit: bool = False)
     bootout = lambda label: _run([_launchctl(test_mode=test_mode), "bootout", f"gui/{os.getuid()}/{label}"],
                                   timeout=20.0, code="transaction_failed", component=label)
     try:
-        if not earlier_boot and not any(row["role"] == "channel_control" and row["phase"] == "unclean" for row in records):
+        clean_exit = [row for row in records if row["role"] == "mail" and row["phase"] == "unclean"]
+        if clean_exit and not earlier_boot and all(row["child_exit"] == 0 for row in clean_exit):
             recovered += recover_unclean_runs(root, plist_path=_mail_plist_path(test_mode=test_mode), raw_jobs=raw, bootout=bootout)
-        recovered += recover_abandoned(root, raw_jobs=raw, bootout=bootout,
-            validate_plist=lambda: validate_job_plist(root, 'com.alohapeople.zerospace.mail',
-                                                       _mail_plist_path(test_mode=test_mode), native=True),
-            describe_live=lambda label, pid: describe_job(root, label, pid,
-                plist_path=_mail_plist_path(test_mode=test_mode), loaded=True))
+        else:
+            def independent_job(label, pid):
+                if label != RESIDENT_LABEL:
+                    return False
+                plist_path = _launchagent_dir(test_mode) / (label + ".plist")
+                return describe_job(root, label, pid, plist_path=plist_path, loaded=True)["verified"]
+            recovered += recover_abandoned(root, raw_jobs=raw, bootout=bootout, independent_job=independent_job,
+                validate_plist=lambda: validate_job_plist(root, 'com.alohapeople.zerospace.mail',
+                                                           _mail_plist_path(test_mode=test_mode), native=True),
+                describe_live=lambda label, pid: describe_job(root, label, pid,
+                    plist_path=_mail_plist_path(test_mode=test_mode), loaded=True))
     except (InstallerError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         if explicit:
             raise
@@ -1214,6 +1295,29 @@ def _start_label(label: str, *, test_mode: bool, timeout: float = 20.0) -> None:
     _run([launchctl, "bootstrap", domain, str(path)], timeout=timeout, code="transaction_failed", component=label, phase='service')
 
 
+def _stop_waiting_launcher(root: Path, label: str, launcher: dict, *, test_mode: bool, deadline: float) -> bool:
+    """Unload a launcher that only waits to retry. It holds no lock and, while we hold the install lock, cannot start."""
+    from .app_host import lifetime_module, process_gone, waiting_retry_manager
+    manager = waiting_retry_manager(root, launcher)
+    if manager is None:
+        return False
+    # Unload first so launchd cannot replace the launcher, then end the sleeping helper.
+    _run([_launchctl(test_mode=test_mode), "bootout", f"gui/{os.getuid()}/{label}"],
+         timeout=max(0.0, deadline-time.monotonic()), code="transaction_failed", component=label)
+    if lifetime_module().same_process(manager):
+        try:
+            os.kill(manager["pid"], signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    while not (process_gone(launcher) and process_gone(manager)):
+        if time.monotonic() >= deadline:
+            fail("NATIVE_CLEANUP_UNCONFIRMED", component="launchagents", phase="stop")
+        time.sleep(.05)
+    if label in _list_launchd_jobs_raw(test_mode=test_mode, timeout=max(0.0, deadline-time.monotonic())):
+        fail("NATIVE_CLEANUP_UNCONFIRMED", component="launchagents", phase="stop")
+    return True
+
+
 def _stop_label(label: str, *, test_mode: bool, timeout: float = 20.0, root: Path | None = None) -> None:
     from .app_host import (describe_job, launcher_is_native, job_role, lifecycle_executable, lifetime_module,
                            process_gone, resident_identity, service_cleanup_confirmed, validate_job_plist)
@@ -1261,7 +1365,11 @@ def _stop_label(label: str, *, test_mode: bool, timeout: float = 20.0, root: Pat
             validate_job_plist(root, label, paths[label], native=True)
             role = job_role(label)
             records = service_records(root, role) if role in {"imessage", "whatsapp_bridge", "mail"} else []
-            if not records or any(
+            if role == "mail":
+                # Between two start attempts there may be no run of this boot; earlier boots cannot be alive.
+                from .app_host import boot_id
+                records = [record for record in records if record["boot_id"] == boot_id()]
+            if (not records and role != "mail") or any(
                 record["phase"] != "clean" or not record["cleanup_confirmed"]
                 or not process_gone(record["host_identity"])
                 or not process_gone(record["child_identity"])
@@ -1284,6 +1392,10 @@ def _stop_label(label: str, *, test_mode: bool, timeout: float = 20.0, root: Pat
             launcher = job["launcher_identity"]
             manager = job["manager_identity"] or launcher
             from .app_host import uses_minimal_host
+            if (role == "mail" and job["launcher_verified"] and job["manager_identity"] is None
+                    and uses_minimal_host(root) and _stop_waiting_launcher(root, label, launcher,
+                                                                           test_mode=test_mode, deadline=deadline)):
+                return
             if (not job["launcher_verified"] or launcher is None or not lifetime_module().same_process(launcher)
                     or (role != "node" and uses_minimal_host(root) and job["manager_identity"] is None)
                     or not lifetime_module().same_process(manager)):
@@ -1349,6 +1461,7 @@ def _phase_preflight(root: Path, phase: str, *, test_mode: bool, ffmpeg_expected
 
 
 def _metadata(manifest: Manifest, manifest_bytes: bytes, source: Path, root: Path, acquired: dict[str, Path]) -> dict[str, Any]:
+    from zerospace_models.registration import EXECUTABLE as GATEWAY_EXECUTABLE
     model_files = []
     ffmpeg_asset_id = manifest.raw["ffmpeg"]["asset"]
     runtime_ids = {asset.id for asset in manifest.assets if asset.id.startswith("wheel-") and not asset.required}
@@ -1360,7 +1473,7 @@ def _metadata(manifest: Manifest, manifest_bytes: bytes, source: Path, root: Pat
     critical = []
     for relative in ("bin/zerospace", "toolchain/python/bin/python3.13", "toolchain/node/bin/node",
                      "toolchain/ffmpeg/bin/ffmpeg", "app/libexec/mail.js", "app/libexec/mail-compose.applescript", "app/libexec/local-notes.js",
-                     "app/libexec/zerospace-native-service", "app/libexec/zerospace-service"):
+                     "app/libexec/zerospace-native-service", "app/libexec/zerospace-service", (Path('app') / GATEWAY_EXECUTABLE).as_posix()):
         path = root / relative
         if path.is_file():
             critical.append({"path": relative, "size": path.stat().st_size, "sha256": sha256_file(path), "mode": f"0{path.stat().st_mode & 0o777:03o}"})
@@ -1380,9 +1493,9 @@ def _metadata(manifest: Manifest, manifest_bytes: bytes, source: Path, root: Pat
         "source": {"transport": "local-directory", "base": str(source)},
         "release_assets": [{"id": asset.id, "version": asset.version, "source_kind": asset.source_kind, "size": asset.size, "sha256": asset.sha256} for asset in manifest.assets if asset.id in acquired],
         "installed_components": {
-            "app": {"path": "app", "sha256": tree_digest(root / "app")},
+            "app": {"path": "app", "sha256": tree_digest(root / "app", runtime_component="app")},
             "bin": {"path": "bin", "sha256": tree_digest(root / "bin")},
-            "toolchain": {"path": "toolchain", "sha256": tree_digest(root / "toolchain")},
+            "toolchain": {"path": "toolchain", "sha256": tree_digest(root / "toolchain", runtime_component="toolchain")},
             "critical_files": critical,
         },
         "installed_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
@@ -1530,7 +1643,8 @@ def install_or_update(source_value: str, root: Path, *, check_only: bool = False
                 result = _install_with_prerequisites(source_value, root, check_only=check_only, repair_skills=repair_skills,
                     expected_manifest_sha256=expected_manifest_sha256, manifest_snapshot=manifest_snapshot,
                     replace_host=replace_host, audio_locale=audio_locale or (selected_locale if not updating else None), providers=providers, logger=logger)
-                outcome = result[1] == 0 and result[0].get("status") in {"INSTALLED", "NOOP"}
+                outcome = (result[1] == 0 and result[0].get("status") in {"INSTALLED", "NOOP"}
+                           and result[0].get("setup_complete") is not False)
                 if logger is not None and outcome and updating:
                     logger.update_result(release=result[0].get("release_id"), report=result[0])
                 return result
@@ -1582,7 +1696,7 @@ def _install_with_prerequisites(source_value: str, root: Path, *, check_only: bo
                  detail="Codex is required. Install Codex, then try again.")
     result, code = _install_or_update(source_value, root, check_only=check_only, repair_skills=repair_skills,
         expected_manifest_sha256=expected_manifest_sha256, manifest_snapshot=manifest_snapshot,
-        replace_host=replace_host, audio_locale=audio_locale, logger=logger)
+        replace_host=replace_host, audio_locale=audio_locale, providers=providers, logger=logger)
     if code == 0 and result.get("status") in {"INSTALLED", "NOOP"}:
         _finish_install(root, result, providers=providers, audio_locale=audio_locale, logger=logger)
     return result, code
@@ -1591,6 +1705,24 @@ def _install_with_prerequisites(source_value: str, root: Path, *, check_only: bo
 def _finish_install(root, result, *, providers=None, audio_locale=None, logger=None):
     # These operations are idempotent and belong to finalization, including a
     # cold doctor resume after the product journal has already been retired.
+    from .update_recovery import load, save, prune
+    from .app_host import installed_pair, lifetime_module
+    initial = load(root)
+    finalizing = initial.get("obligation") == "finalize"
+    setup = initial.get("first_setup") if finalizing else None
+    if finalizing:
+        pair = installed_pair(root)
+        if (pair["release_id"] != result["release_id"] or
+                (initial.get("final_result") != "noop" and initial.get("a") != pair["transaction_id"])):
+            fail("HOST_PRODUCT_MISMATCH", component="finalization", phase="pair")
+    if setup is not None:
+        if (not isinstance(setup, dict) or set(setup) != {"audio_locale", "providers"}
+                or setup["providers"] not in (None, ["codex"])
+                or (setup["audio_locale"] is not None and (not isinstance(setup["audio_locale"], str)
+                    or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", setup["audio_locale"])))):
+            fail("NATIVE_OWNER_UNCERTAIN", component="finalization", phase="setup")
+        providers = providers or setup["providers"]
+        audio_locale = audio_locale or setup["audio_locale"]
     if "routing" not in result:
         result["routing"] = routing_summary(_routing_after_install(root, (root/"config/native-app.json").exists()))
     if "mail_classifier" not in result:
@@ -1608,28 +1740,39 @@ def _finish_install(root, result, *, providers=None, audio_locale=None, logger=N
 
     if providers is not None:
         result["project"] = _prepare_providers(root, providers, audio_locale,
-            refresh_ready=result["status"] == "INSTALLED", gateway=gateway, progress=notify if presentation is not None else None)
+            refresh_ready=finalizing or result["status"] == "INSTALLED", gateway=gateway, progress=notify if presentation is not None else None)
     else:
         result["project"] = _prepare_codex(root, audio_locale, gateway=gateway, progress=notify if presentation is not None else None)
     if result["project"].get("message"):
         notify(result["project"]["message"])
     result["restart_required"] = _codex_restart_required(result)
     if logger is not None: logger.emit("project", "prepared", status=result["project"].get("status"))
-    from .update_recovery import load, save, prune
-    state = load(root)
-    if state.get("obligation") == "finalize":
+    if finalizing:
         with TransactionLock(root.parent, timeout=600):
-            from .app_host import installed_pair, lifetime_module
             from .update_checks import verify as verify_services
-            pair = installed_pair(root)
-            if pair['release_id'] != result['release_id']:
+            from .update_maintenance import resume_action
+            state = load(root)
+            if (installed_pair(root) != pair or state.get("a") != initial.get("a")
+                    or state.get("obligation") != "finalize" or state.get("first_setup") != setup):
                 fail('HOST_PRODUCT_MISMATCH', component='finalization', phase='pair')
             verify_services(root, state.get('a') or pair['transaction_id'])
             state = load(root)
-            state.update(phase="closed", obligation="none", result=state.get("final_result", "success"),
-                         outcome=state.get("final_result", "success"),
-                         reason="already_usable" if state.get("final_result") == "noop" else "updated", next_action=None,
-                         picker=result.get("model_gateway", {}).get("picker"))
+            project = result["project"]
+            ready = project.get("status") == "READY" and project.get("relay", {}).get("status") == "READY"
+            skipped = _test_mode() and project.get("status") == "NOT_REQUESTED"
+            if setup is not None and not (ready or skipped):
+                dependency = "relay" if "relay" in project or project.get("status") == "READY" else "project"
+                state.update(phase="project_pending", result="failed", outcome="failed_recoverable",
+                             reason="setup_pending", pending_dependency=dependency, next_action=resume_action(root))
+                result.update(setup_complete=False, outcome=state["outcome"], next_action=state["next_action"],
+                              pending_dependency=dependency)
+            else:
+                state.pop("pending_dependency", None)
+                state.pop("first_setup", None)
+                state.update(phase="closed", obligation="none", result=state.get("final_result", "success"),
+                             outcome=state.get("final_result", "success"),
+                             reason="already_usable" if state.get("final_result") == "noop" else "updated", next_action=None,
+                             picker=result.get("model_gateway", {}).get("picker"))
             save(root, state)
             prune(root)
             if state['outcome'] == 'success':
@@ -1640,7 +1783,9 @@ def _finish_install(root, result, *, providers=None, audio_locale=None, logger=N
                 owner = lifetime_module()._private_json(marker)
                 if owner.get("owner") == lifetime_module().process_identity(os.getpid()):
                     marker.unlink()
-    if logger is not None: logger.emit("installer", "complete", status=result["status"])
+    if logger is not None:
+        logger.emit("installer", "project_pending" if result.get("setup_complete") is False else "complete",
+                    status=result["status"])
     return result
 
 
@@ -1648,7 +1793,7 @@ def _prepare_model_gateway(root):
     # Test installs never call the setup that can change the production launchd job.
     if _test_mode():
         return None
-    command = [str(root / "app/venv/bin/python"), "-B", "-I", "-c",
+    command = [str(root / "app/venv/bin/python"), "-B", "-X", "pycache_prefix=/dev/null", "-I", "-c",
                "import json,sys;from pathlib import Path;from zerospace_models.setup import automatic_setup;"
                "print(json.dumps(automatic_setup(Path(sys.argv[1]))))", str(root)]
     try:
@@ -1758,6 +1903,9 @@ def _automation_arguments(parser) -> None:
     parser.add_argument("--clear-files", action="store_true")
 
 
+_CONTINUATION_FIELDS = ("model", "thinking", "conversation_subject", "return_message", "return_model", "return_thinking")
+
+
 def _check_messaging_arguments(args) -> None:
     """What argparse's required flags used to enforce for the ordinary circuit, now conditional on --automation (the ordinary behavior is unchanged)."""
     parser, automation = args._messaging_parser, getattr(args, "automation", None)
@@ -1789,6 +1937,18 @@ def _check_messaging_arguments(args) -> None:
             parser.error("argument --id: requires --automation")
         return
     ordinary = ("kind", "subject", "message", "message_file", "forward_file", "attachment", "in_reply_to", "intent", "reference")
+    if given("after_turn", *_CONTINUATION_FIELDS):
+        if not (_internal_send(args) and (args.model or args.thinking) and not given(
+                "confirm", "notify", "assignment", "allow_notify_return", "in_reply_to", "skill")):
+            parser.error("Use --model or --thinking with a plain Codex message")
+        if args.after_turn and not args.model:
+            parser.error("--after-turn requires --model")
+        if given("return_message", "return_model", "return_thinking") and not args.after_turn:
+            parser.error("Automatic return requires --after-turn in the same conversation")
+        if args.return_model is not None and not args.return_message:
+            parser.error("--return-model requires --return-message")
+        if args.return_thinking is not None and not args.return_model:
+            parser.error("--return-thinking requires --return-model")
     if given("notify", "assignment", "allow_notify_return") and (not _internal_send(args) or args.confirm is not None):
         parser.error("--notify and --assignment require an internal send")
     if getattr(args, "confirm", None) is not None:
@@ -1816,7 +1976,7 @@ def _check_messaging_arguments(args) -> None:
     else:
         missing += [f"--{n}" for n in ("kind", "subject") if getattr(args, n) is None]
         if args.message is None and args.message_file is None:
-            missing.append("one of --message --message-file --forward-file")
+            missing.append("one of --message --message-file")
     if missing:
         parser.error("the following arguments are required: " + ", ".join(missing))
 
@@ -1859,9 +2019,8 @@ def _internal_command(args, root: Path, sender: str, emit) -> int:
             cause = (exc.diagnostic or {}).get("cause")
             if cause not in {"child_exit", "invalid_json", "invalid_response", "output_limit", "process_unavailable"}:
                 raise
-            next_action = ("Repeat preparation with the same reference." if operation == "internal-send"
-                           else "Delivery unconfirmed. Check the same reference.")
-            return {"ok": False, "reference": reference, "error_code": "receipt_worker_unavailable", "next": next_action}
+            return {"ok": False, "reference": reference, "error_code": "receipt_worker_unavailable",
+                    "next": "Delivery unconfirmed. Check the same reference."}
 
     if args.messaging_component == "conversations":
         data = channel_admin.installed_imessage_control(root, "internal-conversations", timeout=None, overrides={
@@ -1877,10 +2036,13 @@ def _internal_command(args, root: Path, sender: str, emit) -> int:
                                                           overrides={"reference": args.confirm})
     else:
         reference = args.reference or ("IN-" + uuid4().hex[:12])
-        if not reference.startswith("IN-"):
+        if not reference.lstrip().startswith(("IN-", "[IN-")):
             reference = "IN-" + reference
         data = receipt("internal-send", {
             "sender": sender, "to": args.to, "reference": reference, "attachments": args.attachment,
+            **({"continuation": {key: getattr(args, key) for key in (*_CONTINUATION_FIELDS, "after_turn")
+                                  if getattr(args, key) is not None and getattr(args, key) is not False}}
+               if args.model is not None or args.thinking is not None else {}),
             **({"message_file": str(args.message_file)} if args.message_file is not None else {"message": args.message}),
             **({"notify": args.notify == "true"} if args.notify else {}),
             **({"allow_notify_return": True} if args.allow_notify_return else {}),
@@ -1897,7 +2059,9 @@ def _automation_command(args, root: Path, sender: str, emit) -> int:
     if opt("task") is not None and opt("task_file") is not None:
         return emit(False, {}, "automation_task_exclusive")
     try:
-        task = opt("task") if opt("task") is not None else Path(opt("task_file")).read_text(encoding="utf-8") if opt("task_file") else None
+        task = opt("task")
+        if task is None and opt("task_file"):
+            task = Path(opt("task_file")).read_text(encoding="utf-8", newline="")
     except (OSError, UnicodeError, ValueError):
         return emit(False, {}, "automation_task_file_unreadable")
     fields = {"title": opt("title"), "task": task, "to": opt("to"), "at": opt("at"), "in": opt("in_after"), "every_minutes": opt("every_minutes"),
@@ -1958,7 +2122,7 @@ def _doctor_command(args, root: Path) -> int:
         from .embedding_model import ensure
         return emit(True, ensure(root, root, check_only=not args.repair, test_mode=_test_mode()))
     if operation == "models":
-        command = [str(root/"app/venv/bin/python"), "-B", "-I", "-m", "zerospace_models.setup", "status", "--root", str(root)]
+        command = [str(root/"app/venv/bin/python"), "-B", "-X", "pycache_prefix=/dev/null", "-I", "-m", "zerospace_models.setup", "status", "--root", str(root)]
         result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
         if result.returncode:
             fail("preflight_failed", component="model-gateway", phase="verify")
@@ -1969,6 +2133,11 @@ def _doctor_command(args, root: Path) -> int:
     if operation == "update":
         from .update_doctor import execute, status as update_status
         action_name = getattr(args, "update_action", None)
+        if ((action_name and (args.apply or args.check))
+                or (action_name == "services" and not args.service_action)
+                or (action_name != "services" and (args.service_action or args.service))
+                or (args.operation_id and (action_name != "services" or args.service_action == "verify"))):
+            fail("USAGE", component="doctor", phase="parse")
         if action_name and action_name != "apply":
             if args.apply or args.check or args.source or args.expected_manifest_sha256 or args.delay_seconds:
                 fail("USAGE", component="doctor", phase="parse")
@@ -2031,16 +2200,60 @@ def _repair_requested_channels(root: Path, data: dict) -> str | None:
         return data.get("reason")
     if data.get("codex", {}).get("ready") is False:
         return data["codex"].get("reason") or "codex_not_ready"
+    reader = data.get("reader", {})
+    recovery = reader.get("recovery", {})
+    if recovery.get("status") in {"rejected", "unconfirmed"}:
+        return recovery.get("reason") or "reader_recovery_unconfirmed"
+    if reader.get("status") in {"blocked", "waiting", "busy", "unavailable"}:
+        return (reader.get("diagnostic", {}).get("reason") or reader.get("error")
+                or "reader_" + reader["status"])
     return None
 
 
-def _dot_link(root: Path, *, pair=None, archive=None, clear=False) -> int:
+def _dot_link(root: Path, *, pair=None, archive=None, reference_only=None, read_notifications=None, clear=False) -> int:
     result = channel_admin.installed_imessage_control(root, "dot-link", overrides={
         "sender": pair[0] if pair else None, "relay": pair[1] if pair else None, "archive": archive == "true" if archive is not None else None, "clear": clear,
-        "actor": os.environ.get("CODEX_THREAD_ID")})
+        "actor": os.environ.get("CODEX_THREAD_ID"),
+        **({"reference_only": reference_only == "true"} if reference_only is not None else {}),
+        **({"read_notifications": read_notifications == "true"} if read_notifications is not None else {})})
     ok = result.pop("ok")
     print(json.dumps({"ok": ok, "data": result}))
     return 0 if ok else 34
+
+
+def _dot_envelope_digest(value: str) -> str:
+    if not re.fullmatch(r"[0-9a-f]{64}", value):
+        raise argparse.ArgumentTypeError("expected a lowercase SHA-256 digest")
+    return value
+
+
+def _dot_receipt_match(args, root: Path) -> int:
+    match = False
+    digest = args.envelope_sha256
+    try:
+        if args.envelope_stdin:
+            limit = 1024 * 1024
+            data = sys.stdin.buffer.read(limit + 1)
+            if len(data) <= limit and (text := data.decode("utf-8").strip()):
+                digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        if digest is not None:
+            # Isolated worker may wait up to 12 seconds only for an exact pending receipt.
+            result = channel_admin.installed_imessage_control(root, "dot-receipt-match", timeout=25, overrides={
+                "reference": args.reference, "from_thread": args.from_thread, "to": args.to,
+                "dot_thread": args.dot_thread, "relay_thread": args.relay_thread, "relay_host": args.relay_host,
+                "generation": args.generation, "welcome": args.welcome, "envelope_sha256": digest,
+            })
+            if isinstance(result, dict) and result.get("reason") == "ref_brackets_required":
+                print(json.dumps({"match": False, "reason": result["reason"], "message": result["message"]}))
+                return 3
+            if isinstance(result, dict) and result.get("match") is False and result.get("state") == "pending":
+                print('{"match":false,"state":"pending"}')
+                return 0
+            match = isinstance(result, dict) and result.get("match") is True
+    except (InstallerError, OSError, UnicodeError):
+        pass  # Denials, missing evidence and unavailable readers have the same public result.
+    print(json.dumps({"match": match}, separators=(",", ":")))
+    return 0
 
 
 def _messaging_circuit(args, root: Path) -> int:
@@ -2058,7 +2271,7 @@ def _messaging_circuit(args, root: Path) -> int:
         return _dot_link(root)
     if (args.messaging_component in {"read", "conversations"} or getattr(args, "confirm", None) is not None or _internal_send(args)
             or (args.messaging_component == "status" and getattr(args, "automation", None) is None
-                and isinstance(args.reference, str) and args.reference.startswith("IN-"))):
+                and isinstance(args.reference, str) and args.reference.lstrip().startswith(("IN-", "[IN-")))):
         return _internal_command(args, root, sender, emit)       # the sender is only a hint here: the proof is native
     if not sender:
         return emit(False, {}, "sender_unknown")
@@ -2099,9 +2312,12 @@ def _messaging_circuit(args, root: Path) -> int:
                                                           if data.get("expected_binding") is not None else {}))
         except Exception:
             uncertain = True
-        outcome = (result.get("error_code") or result.get("status") or "rejected") if not uncertain else "unknown"
-        data = channel_admin.installed_imessage_control(root, "message-finish",
-                                                        overrides={"sender": sender, "reference": args.reference, "outcome": str(outcome), "uncertain": uncertain})
+        outcome = result.get("error_code") or result.get("status") or ("unknown" if uncertain else "rejected")
+        uncertain = uncertain or outcome == "publication_unconfirmed"
+        finish = {"sender": sender, "reference": args.reference, "outcome": str(outcome), "uncertain": uncertain}
+        if outcome == "thread_unavailable":
+            finish.update(error_phase=result.get("error_phase"), error_type=result.get("error_type"))
+        data = channel_admin.installed_imessage_control(root, "message-finish", overrides=finish)
     return emit(bool(data.get("ok")) and not (retry and data.get("state") in {"uncertain", "rejected"}), data)
 
 
@@ -2137,7 +2353,7 @@ def _codex_restart_required(result: dict) -> bool | None:
 
 def _install_or_update(source_value: str, root: Path, *, check_only: bool = False, repair_skills: bool = False,
                        expected_manifest_sha256: str | None = None, manifest_snapshot: Path | None = None,
-                       replace_host: bool = False, audio_locale: str | None = None,
+                       replace_host: bool = False, audio_locale: str | None = None, providers=None,
                        logger: EventLogger | None = None) -> tuple[dict[str, Any], int]:
     if check_only and repair_skills:
         fail("USAGE", component="skill", phase="parse")
@@ -2217,6 +2433,13 @@ def _install_or_update(source_value: str, root: Path, *, check_only: bool = Fals
         else:
             current = _legacy_or_first_install(root, manifest, test_mode=test_mode,
                 expected_manifest_sha256=expected_manifest_sha256) if root.exists() else None
+        if native_flow:
+            from .update_recovery import load
+            outstanding = load(root)
+            if (outstanding.get('obligation', 'none') not in {'none', 'finalize'}
+                    or (outstanding.get('obligation') == 'finalize' and outstanding.get('first_setup') is not None
+                        and current and current != manifest.release_id)):
+                fail('NATIVE_RECOVERY_REQUIRED', component='transaction', phase='admission')
         if current and current != manifest.release_id and not newer_release(manifest.release_id, current):
             fail("update_incompatible", component="compatibility", phase="update")
         if manifest.raw["compatibility"]["migration"] == "required-unsupported":
@@ -2244,13 +2467,10 @@ def _install_or_update(source_value: str, root: Path, *, check_only: bool = Fals
                 if native_flow:
                     from .update_checks import capture, verify as verify_services
                     from .update_doctor import _reconcile
-                    from .update_recovery import load, save
+                    from .update_recovery import load
                     state = load(root)
                     if state.get('obligation') != 'finalize':
-                        capture(root, maintenance.attempt)
-                        state = load(root)
-                        state.update(final_result='noop', obligation='finalize', phase='finalizing')
-                        save(root, state)
+                        state = capture(root, maintenance.attempt, noop=True)
                     reconciled = _reconcile(root, operation_id=state['a'])
                     mandatory = {'supervisor', 'automation', 'scheduler', 'imessage', 'whatsapp_node', 'whatsapp_bridge'}
                     if any(row['component'] in mandatory and row['status'] != 'pass' for row in reconciled['checks']):
@@ -2317,9 +2537,11 @@ def _install_or_update(source_value: str, root: Path, *, check_only: bool = Fals
                 staged / "skills.new",
                 read_metadata(root) if (root / "config/installed-release.json").exists() else None,
                 retired_launcher=staged / "app.new/skills/zerospace-task/scripts/zerospace-task" if first_native else None,
+                retired_metadata=skills.retired_metadata(root, reinstallation[0]) if reinstallation else None,
             )
             _preflight_staged(staged, manifest, acquired, test_mode=test_mode, install_root=root, source=source, logger=logger)
-            if native_flow and native_operation == "product":
+            durable_recovery = native_flow and (native_operation == "product" or raw_receipt["status"] == "installed")
+            if durable_recovery:
                 from .recovery_runtime import preflight as recovery_preflight, publish as publish_recovery
                 recovery_preflight(root, staged)
                 publish_recovery(root, staged, manifest, manifest_bytes, acquired)
@@ -2341,29 +2563,16 @@ def _install_or_update(source_value: str, root: Path, *, check_only: bool = Fals
 
             metadata_holder: dict[str, Any] = {}
 
-            def prepare_skills(app: Path) -> None:
-                skills.install_task_launcher_symlink(app / skills.TASK.relative, root)
-                for staged_skill, _ in skill_pairs:
-                    if staged_skill is not None and staged_skill.name == skills.TASK.name:
-                        skills.install_task_launcher_symlink(staged_skill, root)
-                for spec in skills.SPECS:
-                    skills.normalize(app / spec.relative, spec, installed_root=root)
-
-            staged_skills = native_flow and not first_native and (root / "bin/zerospace-task").is_file()
+            staged_skills = native_flow and not first_native and all(
+                (root / "bin" / spec.name).is_file() for spec in (skills.TASK, skills.DATA))
             if staged_skills:
-                prepare_skills(staged / "app.new")
+                skills.prepare_launchers(staged / "app.new", root, skill_pairs)
 
             def finalize() -> None:
                 if not staged_skills:
-                    prepare_skills(root / "app")
+                    skills.prepare_launchers(root / "app", root, skill_pairs)
                 metadata_holder.update(_metadata(manifest, manifest_bytes, source, root, acquired))
-                for spec in skills.SPECS:
-                    metadata_holder[spec.metadata_key] = skills.descriptor(
-                        root / "app" / spec.relative,
-                        skill_targets[spec.metadata_key],
-                        spec,
-                        installed_root=root,
-                    )
+                metadata_holder.update(skills.launcher_receipts(root, skill_targets))
 
             from .supervisor import has_controller
             from .app_host import MINIMAL_HOST_VERSION
@@ -2422,12 +2631,26 @@ def _install_or_update(source_value: str, root: Path, *, check_only: bool = Fals
             audio_selection = workspace / "selected-audio.json"
             audio_pairs = [(audio_selection, root / "config/audio.json")] if audio_selection.is_file() else []
             keep_awake_pair = (staged / "launchagents.new" / _keep_awake_path(test_mode=test_mode).name, _keep_awake_path(test_mode=test_mode))
-            if native_flow and current and native_operation == "product":
+            gateway_pairs = []
+            if native_flow and current:
+                from zerospace_models import registration as gateway_registration
+                path = _launchagent_dir(test_mode) / (gateway_registration.LABEL + '.plist')
+                try:
+                    change = gateway_registration.stage_replacement(root, Path.home(), staged, path)
+                except gateway_registration.RegistrationError as exc:
+                    fail('preflight_failed', component='model-gateway', phase='stage', detail=str(exc))
+                if change is not None:
+                    gateway_pairs.append(change)
+            def prepared():
                 from .update_checks import capture
-                capture(root, transaction_id)
+                setup = {"providers": providers, "audio_locale": audio_locale} if first_native else None
+                capture(root, transaction_id, first_setup=setup)
+                fault("BASELINE_DURABLE")
+
             transaction.commit(
                 staged,
                 metadata_holder,
+                on_prepared=prepared if durable_recovery else None,
                 managed_labels=[label for label in _managed_labels(test_mode=test_mode)
                                 if manage_resident or not label.endswith(RESIDENT_LABEL)],
                 target_labels=target_labels,
@@ -2441,9 +2664,10 @@ def _install_or_update(source_value: str, root: Path, *, check_only: bool = Fals
                 restored_preflight=lambda: None if native_flow else _phase_preflight(root, "restored", test_mode=test_mode),
                 verify=verify,
                 verify_integrity=verify if native_flow else None,
-                external_files=[*plist_pairs, keep_awake_pair, *skill_pairs, *native_pairs, *audio_pairs],
+                external_files=[*plist_pairs, keep_awake_pair, *skill_pairs, *native_pairs, *audio_pairs, *gateway_pairs],
             )
             if native_flow:
+                fault("PRODUCT_JOURNAL_RETIRED")
                 channel_admin.repair_installed_imessage_defaults(root)
             _sync_keep_awake(test_mode=test_mode)
             logger.emit("installer", "product-installed", release_id=manifest.release_id)
@@ -2628,6 +2852,11 @@ def _print_human(command: str, data: dict[str, Any]) -> None:
             print(f"{label}: {data[key]}")
     else:
         print(data.get("status", command))
+        removal = data.get("retirement")
+        if removal and not removal["external_complete"]:
+            print("External retirement pending:", ", ".join(removal["pending"]) or "review", removal["next_action"])
+        if data.get("setup_complete") is False:
+            print("Setup pending:", data["pending_dependency"], data["next_action"])
         instructions = data.get("project", {}).get("instructions", {})
         if data.get("project", {}).get("message"):
             print(data["project"]["message"])
@@ -2731,9 +2960,9 @@ def run_gui_action(root: Path, arguments: list[str]) -> int:
                     fail("preflight_failed", component="whatsapp", phase="gui-start")
             pending = [label for label in expected if label not in before]
             with start_permit(root, pending, reason="resume") if pending else nullcontext():
-                # La preparación incluye el hash íntegro exigido por el permiso.
-                # No consume el plazo de arranque/readiness, pero debe terminar
-                # dentro de su propio plazo antes de autorizar un bootstrap.
+                # Preparation includes the full hash required by the permit.
+                # It does not use the startup or readiness budget, but it must
+                # meet its own deadline before bootstrap can be authorized.
                 if budget() <= 0 or context.stop_event.is_set():
                     fail("ENABLE_FAILED", component="launchagents", phase="gui-start", detail="preparation_deadline_exceeded")
                 deadline = time.monotonic() + 20.0
@@ -2830,6 +3059,10 @@ def _run_cli(argv: list[str], *, chat_send: bool = False) -> int:
     action = dot.add_mutually_exclusive_group(required=True)
     action.add_argument("--set", dest="pair", nargs=2, metavar=("DOT_ID", "RELAY_ID"))
     action.add_argument("--archive", choices=("true", "false"))
+    action.add_argument("--reference-only", choices=("true", "false"),
+                        help="After both ends of an active Dot link are ready, send only a reference to its Relay")
+    action.add_argument("--read-notifications", choices=("true", "false"),
+                        help="Enable or disable optional notifications of Dot reading an original")
     action.add_argument("--clear", action="store_true")
     for name in ("version", "status"):
         child = subparsers.add_parser(name)
@@ -2854,7 +3087,7 @@ def _run_cli(argv: list[str], *, chat_send: bool = False) -> int:
             child.add_argument("models_action", choices=("verify",))
             child.add_argument("--e2e", action="store_true")
         if operation == "update":
-            child.add_argument("update_action", nargs="?", choices=("status", "apply", "resume", "rollback", "services", "repair-runs", "repair-skills", "repair-journal", "collect"))
+            child.add_argument("update_action", nargs="?", choices=("status", "apply", "resume", "rollback", "recover", "services", "repair-runs", "repair-skills", "repair-journal", "collect"))
             child.add_argument("service_action", nargs="?", choices=("verify", "start", "restart"))
             child.add_argument("service", nargs="?")
             child.add_argument("--operation-id")
@@ -2912,19 +3145,22 @@ def _run_cli(argv: list[str], *, chat_send: bool = False) -> int:
     reader_recover.add_argument("--expected-suppressed", type=int, metavar="COUNT",
                                 help="Abort suppression unless exactly COUNT pending iMessage replies match")
     reader_recover.add_argument("--json", action="store_true")
-    send = messaging_commands.add_parser("send", help="Send a message to zero, a thread ID or the active channel")
+    send = messaging_commands.add_parser("send", help="Send to an attested conversation or publish to the active channel")
     send.add_argument("--to")
+    send.add_argument("--after-turn", action="store_true", help="Queue a Codex continuation between turns")
+    for field in _CONTINUATION_FIELDS:
+        send.add_argument("--" + field.replace("_", "-"))
     send.add_argument("--notify", choices=("true", "false"))
     send.add_argument("--assignment", action="store_true")
     send.add_argument("--allow-notify-return", action="store_true")
-    send.add_argument("--intent", choices=("internal", "review", "notify"))
+    send.add_argument("--intent", choices=("internal", "review", "notify"), metavar="notify", help="Typed circuit options are for active-channel publication")
     send.add_argument("--reference")
     send.add_argument("--kind")
     send.add_argument("--subject")
     body = send.add_mutually_exclusive_group()
     body.add_argument("--message")
     body.add_argument("--message-file")
-    body.add_argument("--forward-file")
+    body.add_argument("--forward-file", help=argparse.SUPPRESS)  # Old requests remain parseable for refusal and recovery.
     send.add_argument("--attachment", action="append", default=[])
     send.add_argument("--in-reply-to")
     send.add_argument("--host-id")
@@ -2940,6 +3176,15 @@ def _run_cli(argv: list[str], *, chat_send: bool = False) -> int:
     circuit_status.add_argument("--automation", choices=("list", "show"))
     circuit_status.add_argument("--id")
     circuit_status.set_defaults(_messaging_parser=circuit_status)
+    match_dot = messaging_commands.add_parser("match-dot", allow_abbrev=False, help="Compare a stored Dot receipt without delivery or history access")
+    for field in ("reference", "from-thread", "to", "dot-thread", "relay-thread", "relay-host"):
+        match_dot.add_argument("--" + field, required=True)
+    match_dot.add_argument("--generation")
+    match_dot.add_argument("--welcome", action="store_true", help="Require the Zero that paired the current Relay")
+    envelope = match_dot.add_mutually_exclusive_group(required=True)
+    envelope.add_argument("--envelope-stdin", action="store_true", help="Read the complete UTF-8 envelope from stdin")
+    envelope.add_argument("--envelope-sha256", type=_dot_envelope_digest)
+    match_dot.add_argument("--json", action="store_true", help=argparse.SUPPRESS)
     conversations = messaging_commands.add_parser("conversations", help="List independent workspace conversations")
     conversations.add_argument("--host-id")
     conversations.add_argument("--host", choices=("codex", "claude"), default="codex")
@@ -2961,6 +3206,7 @@ def _run_cli(argv: list[str], *, chat_send: bool = False) -> int:
     pair.add_argument("--json", action="store_true")
     channel = subparsers.add_parser("channel")
     channel_commands = channel.add_subparsers(dest="channel_operation", required=True)
+    _add_people_arguments(channel_commands.add_parser("people", help="Manage verified channel identities"))
     for name in ("status", "pair-start", "pair-wait", "pair-cancel", "enable", "disable", "unlink"):
         child = channel_commands.add_parser(name)
         child.add_argument("channel", choices=["imessage", "whatsapp"] if name in {"status", "enable", "disable"} else ["whatsapp"])
@@ -3023,7 +3269,10 @@ def _run_cli(argv: list[str], *, chat_send: bool = False) -> int:
     test_mode = _test_mode()
     root = _internal_root(args.root_internal, test_mode=test_mode) if args.root_internal else _root(None, test_mode=test_mode)
     if args.command == "dot-link":
-        return _dot_link(root, pair=args.pair, archive=args.archive, clear=args.clear)
+        return _dot_link(root, pair=args.pair, archive=args.archive, reference_only=args.reference_only,
+                         read_notifications=args.read_notifications, clear=args.clear)
+    if args.command == "messaging" and args.messaging_component == "match-dot":
+        return _dot_receipt_match(args, root)
     if args.command == "doctor" and args.doctor_operation in {"update", "models", "memory"}:
         return _doctor_command(args, root)
     if chat_send:
@@ -3031,7 +3280,7 @@ def _run_cli(argv: list[str], *, chat_send: bool = False) -> int:
             parser.error("Expected a messaging operation")
         if (args.messaging_component in {"conversations", "read"}
                 or (args.messaging_component == "status" and args.dot)
-                or (args.messaging_component == "status" and (args.reference or "").startswith("IN-") and not args.automation)
+                or (args.messaging_component == "status" and (args.reference or "").lstrip().startswith(("IN-", "[IN-")) and not args.automation)
                 or (args.messaging_component == "send" and (args.to != "active-channel" or args.automation))):
             return _messaging_circuit(args, root)
         # External publication retains its native permissions and installation lock.
@@ -3068,7 +3317,7 @@ def _run_cli(argv: list[str], *, chat_send: bool = False) -> int:
     if recovery_pending and (args.command in {"version", "status", "doctor", "channel", "messaging", "audio", "permission"} or (args.command == "update" and args.check)):
         fail("transaction_failed", component="transaction", phase="read", detail="recovery_required")
     if args.command == "credentials":
-        command = [str(root / "app/venv/bin/python"), "-B", "-I", "-m", "zerospace_secrets.form",
+        command = [str(root / "app/venv/bin/python"), "-B", "-X", "pycache_prefix=/dev/null", "-I", "-m", "zerospace_secrets.form",
                    str(root), args.kind.replace("-", "_")]
         for field in ("url", "username", "name", "label"):
             value = getattr(args, field)
@@ -3076,7 +3325,7 @@ def _run_cli(argv: list[str], *, chat_send: bool = False) -> int:
                 command.extend(["--" + field, value])
         return subprocess.run(command, stdin=subprocess.DEVNULL).returncode
     if args.command == "model-gateway":
-        command = [str(root / "app/venv/bin/python"), "-B", "-I", "-m", "zerospace_models.setup", args.gateway_operation, "--root", str(root)]
+        command = [str(root / "app/venv/bin/python"), "-B", "-X", "pycache_prefix=/dev/null", "-I", "-m", "zerospace_models.setup", args.gateway_operation, "--root", str(root)]
         if args.codex_home:
             command.extend(["--codex-home", args.codex_home])
         if args.no_codex:
@@ -3137,6 +3386,18 @@ def _run_cli(argv: list[str], *, chat_send: bool = False) -> int:
             code = exc.exit_code
         print(json.dumps(payload,ensure_ascii=False,sort_keys=True,separators=(",",":")))
         return code
+    elif args.command == "channel" and args.channel_operation == "people":
+        if not args.json:
+            fail("USAGE", component="channel", phase="parse", detail="channel commands require --json")
+        fields = {key: getattr(args, key, None) for key in
+                  ("people_operation", "authorization", "person", "name", "role", "channel", "identity", "account", "query", "primary",
+                   "routine", "channels", "enabled")}
+        if args.people_operation == "set-input":
+            fields["enabled"] = args.enabled == "yes"
+        outcome = channel_admin.installed_imessage_control(root, "access-people", overrides={
+            "arguments": fields, "local_terminal": not os.environ.get("CODEX_THREAD_ID") and sys.stdin.isatty()})
+        print(json.dumps({"command": "channel people " + args.people_operation, **outcome}, ensure_ascii=False))
+        return 0 if outcome.get("ok") else 1
     elif args.command == "channel":
         operation = args.channel_operation
         try:
@@ -3173,10 +3434,13 @@ def _run_cli(argv: list[str], *, chat_send: bool = False) -> int:
                 data, code = channel_admin.history_command(root, history_operation, **callbacks)
                 data["scope"] = "history"
             elif operation in {"send", "delivery"}:
+                target = None
+                if operation == "send":
+                    target = {"to": args.to} if args.to is not None else {"chat": args.chat} if args.chat is not None else None
                 data, code = channel_admin.explicit_command(root, operation, channel=args.channel,
                     request_id=args.request_id, thread_id=args.thread_id, text=getattr(args,"text", ""),
                     attachments=getattr(args,"attachment", []),
-                    target={"to": args.to} if getattr(args, "to", None) is not None else {"chat": args.chat} if getattr(args, "chat", None) is not None else None,
+                    target=target,
                     **callbacks)
             elif operation == "binding":
                 data, code = channel_admin.binding_command(root, identity=args.identity)
@@ -3246,12 +3510,16 @@ def _run_cli(argv: list[str], *, chat_send: bool = False) -> int:
                     errors[0]["connector_error"] = diagnostic
             if type(exc.restored) is bool:
                 errors[0]['restored'] = exc.restored
+            uncertain_id = (exc.diagnostic or {}).get("publication_request_id")
+            publication_unconfirmed = (operation == "send" and exc.code == "NATIVE_CLEANUP_UNCONFIRMED"
+                                       and isinstance(uncertain_id, str) and uncertain_id == args.request_id)
             payload = {
                 "schema_version": 1,
                 "command": f"channel {operation} {args.channel}",
                 "ok": False,
-                "status": "error",
-                "data": {},
+                "status": "publication_unconfirmed" if publication_unconfirmed else "error",
+                "data": {"request_id": uncertain_id, "channel": args.channel,
+                         "error_code": "publication_unconfirmed"} if publication_unconfirmed else {},
                 "warnings": [],
                 "errors": errors,
             }
@@ -3277,27 +3545,28 @@ def _emit_inspection(command: str, data: dict, code: int, *, human: bool = False
 
 
 def _completed_removal_receipts(root: Path, pin: str, present, *, required: bool) -> list[str]:
-    from .app_host import host_exclusive
-    from .transaction import validate_removal_receipt
-    receipts = []; paths = sorted(root.parent.glob(".ZeroSpace.uninstall-receipt.*.json"))
+    from .app_host import host_exclusive, latest_removal_receipt
+    paths = sorted(root.parent.glob(".ZeroSpace.uninstall-receipt.*.json"))
     if not paths:
         if required: fail("HOST_PRODUCT_MISMATCH", component="receipt", phase="removal")
-        return receipts
+        return []
     with host_exclusive(root):
-        for path in paths:
-            receipt = validate_removal_receipt(root, path)
-            if receipt["executor_manifest_sha256"] != pin: continue
-            if present(20.0) or Transaction.cleanup_evidence(root) != receipt["cleanup_evidence"]:
-                fail("UNINSTALL_INCOMPLETE", component="launchagents", phase="removal")
-            for row in receipt["removed_entries"]:
-                if any(Path(row[key]).exists() or Path(row[key]).is_symlink() for key in ("destination", "backup")):
-                    fail("RESIDUE_CONFLICT", component=row["role"], phase="removal")
-            inventory = root.parent / f".ZeroSpace.uninstall-inventory.{receipt['transaction_id']}.json"
-            if inventory.exists() or inventory.is_symlink():
-                fail("UNINSTALL_INCOMPLETE", component="cleanup-inventory", phase="removal")
-            receipts.append(path.name)
-    if required and not receipts: fail("HOST_PRODUCT_MISMATCH", component="receipt", phase="removal")
-    return receipts
+        name, receipt = latest_removal_receipt(root, paths)
+        if receipt["executor_manifest_sha256"] != pin:
+            if required: fail("HOST_PRODUCT_MISMATCH", component="receipt", phase="removal")
+            return []
+        if present(20.0) or Transaction.cleanup_evidence(root) != receipt["cleanup_evidence"]:
+            fail("UNINSTALL_INCOMPLETE", component="launchagents", phase="removal")
+        for row in receipt["removed_entries"]:
+            if any(os.path.lexists(row[key]) for key in ("destination", "backup")):
+                fail("RESIDUE_CONFLICT", component=row["role"], phase="removal")
+            if row["role"].endswith(KEEP_AWAKE_LABEL):
+                from .update_checks import keep_awake
+                keep_awake(root, "verify_removed", enabled=True)
+        inventory = root.parent / f".ZeroSpace.uninstall-inventory.{receipt['transaction_id']}.json"
+        if os.path.lexists(inventory):
+            fail("UNINSTALL_INCOMPLETE", component="cleanup-inventory", phase="removal")
+    return [name]
 
 
 def recover_native(root: Path, pin: str, *, source: Path | None = None) -> dict:
@@ -3323,7 +3592,7 @@ def recover_native(root: Path, pin: str, *, source: Path | None = None) -> dict:
             if payload["operation"] == "native_prepare" and _list_jobs_present(root, test_mode=_test_mode()):
                 fail("NATIVE_OWNER_UNCERTAIN", component="launchagents", phase="prepare-recovery")
         recovered_runs = _recover_native_runs(root, test_mode=_test_mode(), explicit=True)
-        recover_pending(root, list_running=lambda: _list_running_labels(test_mode=_test_mode(), root=root),
+        recover_pending(root, removal_pin=pin, list_running=lambda: _list_running_labels(test_mode=_test_mode(), root=root),
             list_present=lambda timeout: _list_jobs_present(root, test_mode=_test_mode(), timeout=timeout),
             stop_label=lambda label, timeout=20.0: _stop_label(label, test_mode=_test_mode(), timeout=timeout, root=root),
             start_label=lambda label, timeout=20.0: _start_label(label, test_mode=_test_mode(), timeout=timeout),
@@ -3335,7 +3604,8 @@ def recover_native(root: Path, pin: str, *, source: Path | None = None) -> dict:
             _completed_removal_receipts(root, pin,
                 lambda timeout: _list_jobs_present(root, test_mode=_test_mode(), timeout=timeout), required=False)
     return {"status": "RECOVERED" if journals or diagnostics or recovered_runs else "NO_PENDING_RECOVERY",
-            "recovered_journals": [p.name for p in journals], "archived_output_diagnostics": archives, "recovered_runs": recovered_runs}
+            "recovered_journals": [p.name for p in journals], "archived_output_diagnostics": archives,
+            "recovered_runs": recovered_runs, **_retirement_report(root)}
 
 
 def uninstall_native(root: Path, manifest, pin: str) -> dict:
@@ -3354,7 +3624,9 @@ def uninstall_native(root: Path, manifest, pin: str) -> dict:
         receipt_path = root / "config/native-app.json"
         if not receipt_path.exists() and not receipt_path.is_symlink():
             receipts = _completed_removal_receipts(root, pin, present, required=True)
-            return {"status":"UNINSTALLED", "removal_receipts":receipts, "preserved_paths":[str(root / name) for name in ("config", "state", "models")]}
+            transaction_id = receipts[0].removeprefix(".ZeroSpace.uninstall-receipt.").removesuffix(".json")
+            return {"status":"UNINSTALLED", "removal_receipts":receipts, **_retirement_report(root, transaction_id),
+                    "preserved_paths":[str(root / name) for name in ("config", "state", "models")]}
         raw = lifetime_module()._private_json(receipt_path)
         metadata_path = root / "config/installed-release.json"
         if raw.get("status") == "installed":
@@ -3387,33 +3659,218 @@ def uninstall_native(root: Path, manifest, pin: str) -> dict:
         rows = []
         for role in sorted(roles):
             destination, backup, kind = _removal_paths(root, tx, role)
-            rows.append({"role":role, "destination":str(destination), "backup":str(backup), "kind":kind,
-                "sha256":tree_digest(destination) if kind == "directory" else sha256_file(destination)})
+            if role in {"app", "bin", "toolchain"}:
+                digest = predecessor["pair"]["installed_components"][role]["sha256"]
+            else:
+                digest = tree_digest(destination) if kind == "directory" else sha256_file(destination)
+            rows.append({"role":role, "destination":str(destination), "backup":str(backup), "kind":kind, "sha256":digest})
         _check_relay_retirement(root)
-        if not test_mode and (root / "app/model-gateway").is_dir():
-            command = [str(root / "app/venv/bin/python"), "-B", "-I", "-m", "zerospace_models.setup", "uninstall", "--root", str(root)]
-            picker_state = _read_json_object(root / "state/model-gateway/picker.json")
-            if picker_state and isinstance(picker_state.get("codex_home"), str):
-                command.extend(["--codex-home", picker_state["codex_home"]])
+        metadata = read_metadata(root) if predecessor["pair"] else {}
+        kept_links = skills.kept_links_on_uninstall(metadata)
+        gateway = not test_mode and (root / "app/model-gateway").is_dir()
+        if gateway and metadata.get("manifest_sha256") != pin:
+            # A different authenticated bootstrap may be removing an older
+            # installation. Check its CLI before stopping jobs or opening a journal.
             try:
-                released = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False)
-                if released.returncode:
-                    fail("transaction_failed", component="model-gateway", phase="removal", detail="profile_release_failed")
+                help_result = subprocess.run([*_gateway_command(root), "--help"], stdin=subprocess.DEVNULL,
+                                             capture_output=True, timeout=10, check=False)
+                compatible = help_result.returncode == 0 and b"release-profile" in help_result.stdout
             except (OSError, subprocess.SubprocessError):
-                fail("transaction_failed", component="model-gateway", phase="removal", detail="profile_release_failed")
-        registrations = _retire_registrations(root)
+                compatible = False
+            if not compatible:
+                fail("update_incompatible", component="model-gateway", phase="preflight",
+                     detail="Update to a release with release-profile support before uninstalling with this bootstrap.")
         def fault(step):
             if test_mode and os.environ.get("ZEROSPACE_TEST_KILL_AT") == step: os.kill(os.getpid(), signal.SIGKILL)
             if test_mode and os.environ.get("ZEROSPACE_TEST_FAULT_AT") == step:
                 fail("transaction_failed", component="test-fault", phase="transaction", detail=step)
         transaction = Transaction(root, tx, manifest.release_id, operation="native_uninstall", target_manifest_sha256=pin, fault=fault)
-        transaction.uninstall(predecessor, rows, managed_labels=labels,
+        registrations = transaction.uninstall(predecessor, rows, managed_labels=labels,
+            retire=lambda: _retire_integrations(transaction, gateway=gateway, awake=keep_awake_role in roles, metadata=metadata),
             list_running=lambda: _list_running_labels(test_mode=test_mode, root=root), list_present=present,
             stop_label=lambda label, timeout=20.0: _stop_label(label, test_mode=test_mode, timeout=timeout, root=root),
             start_label=lambda label: _start_label(label, test_mode=test_mode))
-        _sync_keep_awake(test_mode=test_mode)
-        return {"status":"UNINSTALLED", "transaction_id":tx, "removal_receipt":transaction.removal_receipt_path().name, "registrations":registrations,
-                "preserved_paths":[str(root / name) for name in ("config", "state", "models")]}
+        return {"status":"UNINSTALLED", "transaction_id":tx, "removal_receipt":transaction.removal_receipt_path().name,
+                "registrations":registrations, **_retirement_report(root, tx),
+                "preserved_paths":[*(str(root / name) for name in ("config", "state", "models")), *kept_links]}
+
+
+def _gateway_command(root):
+    return [str(root / "app/venv/bin/python"), "-B", "-X", "pycache_prefix=/dev/null", "-I", "-m",
+            "zerospace_models.setup"]
+
+
+def _release_gateway(root):
+    command = [*_gateway_command(root), "release-profile", "--root", str(root)]
+    picker = _read_json_object(root / "state/model-gateway/picker.json")
+    if picker and isinstance(picker.get("codex_home"), str):
+        command.extend(["--codex-home", picker["codex_home"]])
+    try:
+        process = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False)
+        reply = json.loads(process.stdout)
+        if (not process.returncode and isinstance(reply, dict) and reply.get("ok") is True
+                and reply.get("status") == "released" and reply.get("data", {}).get("status") == "released"):
+            return {"status": "RELEASED"}
+    except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
+        pass
+    fail("transaction_failed", component="model-gateway", phase="removal", detail="profile_release_unconfirmed")
+
+
+def _retirement_owner(root, name, *, retired=False):
+    """Compare identities without recording profile contents or contact details."""
+    from .update_recovery import _private
+    from .metadata import canonical_json
+    path, keys = {
+        "gateway": ("model-gateway/picker.json", ("codex_home",)),
+        "workspace": ("workspace/project.json", ("instance_id", "workspace_root", "project_id", "thread_id")),
+        "relay": ("codex-relay/relay.json", ("relayThreadId", "registration")),
+    }[name]
+    try:
+        row = _private(root, root / "state" / path)
+    except FileNotFoundError:
+        return None
+    if retired and name == "workspace":
+        history = row.get("previous_registrations")
+        if (not isinstance(history, list) or not history or not isinstance(history[-1], dict)
+                or row.get("project_id") or row.get("thread_id")):
+            return None
+        row = {**row, "project_id": history[-1].get("project_id"), "thread_id": history[-1].get("thread_id")}
+    return hashlib.sha256(canonical_json({key: row.get(key) for key in keys})).hexdigest()
+
+
+def _retire_integrations(transaction, *, gateway, awake, metadata):
+    """Bind external intents to PREPARED without extending the signed host's journal schema."""
+    from . import update_recovery as recovery
+    from .update_checks import keep_awake
+    root, tx = transaction.root, transaction.transaction_id
+    if "skill" in metadata:
+        recovery.archive_input(root / "config/installed-release.json", root / "state/installer/incidents" / tx / "config")
+    names = (["gateway"] if gateway else []) + ["workspace", "relay"]
+    owners = {name: _retirement_owner(root, name) for name in names}
+    state = recovery.load(root)
+    previous = state.get("retirement", {})
+    pin = transaction.payload["target_manifest_sha256"]
+    product = metadata.get("transaction_id")
+    resume = previous.get("phase") == "reconcile"
+    if not resume and not gateway and not awake and not any(owners.values()) and not (root / "app/codex-relay").exists():
+        return {"status": "NO_REGISTRATION", "relay": {"status": "NO_REGISTRATION", "local_removed": True}}
+    steps = {name: {"before": value, "status": "planned"} for name, value in owners.items()}
+    if resume:
+        if (previous.get("pin") != pin or previous.get("product") != product or
+                set(previous["steps"]) != set(names) | ({"keep_awake"} if awake else set())):
+            fail("NATIVE_OWNER_UNCERTAIN", component="retirement", phase="resume")
+        for name, owner in owners.items():
+            old = previous["steps"][name]
+            # An acknowledged effect can precede recording its result. Do not
+            # switch to a default profile once the original picker is detached.
+            if name == "gateway" and owner is None and old["before"]:
+                try:
+                    released = recovery._private(root, root / "state/model-gateway/setup-state.json")
+                except FileNotFoundError:
+                    released = {}
+                if (old["status"] not in {"RELEASED", "in_progress"} or released.get("status") != "released"
+                        or released.get("released_owner") != old["before"]):
+                    fail("NATIVE_OWNER_UNCERTAIN", component=name, phase="resume")
+                steps[name].update(status="RELEASED", before=old["before"], after=None)
+            elif owner != old.get("after", old["before"]):
+                if not (name == "workspace" and old["status"] == "in_progress" and old["before"]
+                        and _retirement_owner(root, name, retired=True) == old["before"]):
+                    fail("NATIVE_OWNER_UNCERTAIN", component=name, phase="resume")
+        evidence = root / "state/installer/incidents" / tx / "retirement.json"
+        skills.safe_path(evidence.parent)
+        evidence.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        atomic_write_json(evidence, previous, overwrite=False)
+    if awake:
+        steps["keep_awake"] = {"before": keep_awake(root, "inspect", enabled=True), "status": "planned"}
+    record = {"attempt": previous["attempt"] if resume else tx, "transaction_id": tx, "pin": pin,
+              "product": product, "operation_id": transaction.payload["operation_id"],
+              "phase": "retiring", "steps": steps}
+    state["retirement"] = record
+    recovery.save(root, state)
+    transaction._record("RETIREMENT_STARTED")
+
+    def step(name, operation):
+        row = steps[name]
+        if name != "keep_awake" and _retirement_owner(root, name) != row["before"]:
+            fail("NATIVE_OWNER_UNCERTAIN", component=name, phase="removal")
+        row["status"] = "in_progress"
+        recovery.save(root, state)
+        if transaction.fault:
+            transaction.fault("INTENT_RETIRE_" + name)
+        outcome = operation(root)
+        if transaction.fault:
+            transaction.fault("EFFECT_RETIRE_" + name)
+        row["after"] = False if name == "keep_awake" else _retirement_owner(root, name)
+        row["status"] = outcome.get("status", "PENDING")
+        recovery.save(root, state)
+        if transaction.fault:
+            transaction.fault("RETIRED_" + name)
+        return outcome
+
+    if awake:
+        def stop_awake(root):
+            keep_awake(root, "stop", enabled=True)
+            return {"status": "STOPPED"}
+        step("keep_awake", stop_awake)
+    if gateway and steps["gateway"]["status"] != "RELEASED":
+        step("gateway", _release_gateway)
+    result = _retire_registrations(root, step=step)
+    transaction._record("RETIREMENT_RECORDED")
+    return result
+
+
+def _retirement_report(root, tx=None, *, state=None):
+    from . import update_recovery as recovery
+    record = (recovery.load(root) if state is None else state).get("retirement", {})
+    if not record or (tx and tx != record.get("transaction_id")):
+        return {}
+    pending = [name for name, row in record["steps"].items()
+               if row["status"] in {"PENDING", "REFUSED", "in_progress", "planned"}]
+    removed = record["phase"] == "removed"
+    return {"retirement": {"attempt": record["attempt"], "transaction_id": record["transaction_id"],
+                           "phase": record["phase"], "pending": pending, "external_complete": removed and not pending,
+                           "next_action": ("Review pending registrations." if pending else None) if removed else
+                                          "Review ownership and use the original pinned uninstaller.",
+                           "steps": {name: row["status"] for name, row in record["steps"].items()}}}
+
+
+def _reconcile_retirement(transaction, *, committed):
+    """Never replay an uncertain external RPC as an effect of generic recovery."""
+    from . import update_recovery as recovery
+    from .update_checks import keep_awake
+    root = transaction.root
+    state = recovery.load(root)
+    record = state.get("retirement", {})
+    if ("RETIREMENT_STARTED" not in transaction.payload["completed_steps"]
+            and record.get("transaction_id") != transaction.transaction_id):
+        return
+    if (record.get("transaction_id") != transaction.transaction_id
+            or record.get("pin") != transaction.payload["target_manifest_sha256"]
+            or record.get("operation_id") != transaction.payload["operation_id"]):
+        fail("NATIVE_OWNER_UNCERTAIN", component="retirement", phase="recovery")
+    steps = record["steps"]
+    from .app_host import keep_awake_label
+    has_awake = any(row["role"] == "plist:" + keep_awake_label() for row in transaction.payload["removed_entries"])
+    if ("keep_awake" in steps) != has_awake:
+        fail("NATIVE_OWNER_UNCERTAIN", component="keep_awake", phase="recovery")
+    if committed:
+        if "RETIREMENT_RECORDED" not in transaction.payload["completed_steps"]:
+            fail("UNINSTALL_INCOMPLETE", component="retirement", phase="recovery")
+        if "keep_awake" in steps:
+            keep_awake(root, "verify_removed", enabled=True)
+        record["phase"] = "removed"
+    else:
+        awake = steps.get("keep_awake", {})
+        if awake.get("before") is True and awake.get("status") in {"in_progress", "STOPPED"}:
+            keep_awake(root, "restore", enabled=True)
+            awake["status"] = "restored"
+        # Rollback of files cannot unarchive an external thread. Keep the
+        # original attempt for an explicit, same-pin uninstall after review.
+        record["phase"] = "reconcile"
+        for name, row in steps.items():
+            if name != "keep_awake" and row["status"] == "in_progress":
+                row["observed_after_interruption"] = _retirement_owner(root, name)
+    recovery.save(root, state)
 
 
 def _check_relay_retirement(root: Path) -> None:
@@ -3423,19 +3880,24 @@ def _check_relay_retirement(root: Path) -> None:
         fail("transaction_failed", component="codex-relay", phase="removal", detail=preflight.get('reason', 'retirement_pending'))
 
 
-def _retire_registrations(root: Path) -> dict[str, Any]:
+def _retire_registrations(root: Path, *, step=None) -> dict[str, Any]:
     """Before the application is removed (its Codex client is part of it): drop this installation's project and conversation.
     Documents are never touched. An unreachable Codex does not block the removal; the identities stay recorded and a
     later installation reuses or retires them. A Test that could not give the channels back stops the removal."""
     from . import workspace_project, codex_relay
     _check_relay_retirement(root)
-    try:
-        result = workspace_project.retire_installation(root)
-    except Exception as exc:
-        result = {"status": "PENDING", "reason": "retirement_failed", "error": type(exc).__name__}
-    if result.get("status") == "PENDING" and result.get("reason") in {"production_not_restored", "destination_unavailable", "recovery_required"}:
+    def workspace(root):
+        try:
+            return workspace_project.retire_installation(root)
+        except Exception as exc:
+            return {"status": "PENDING", "reason": "retirement_failed", "error": type(exc).__name__}
+
+    result = step("workspace", workspace) if step else workspace(root)
+    if (result.get("status") == "REFUSED" or (result.get("status") == "PENDING" and result.get("reason") in
+            {"production_not_restored", "destination_unavailable", "recovery_required", "identity_unconfirmed",
+             "archive_history_search_limit"})):
         fail("transaction_failed", component="destination", phase="removal", detail=result["reason"])
-    relay = codex_relay.retire(root)
+    relay = step("relay", codex_relay.retire) if step else codex_relay.retire(root)
     if relay.get("status") == "PENDING" and not relay.get("local_removed"):
         fail("transaction_failed", component="codex-relay", phase="removal", detail=relay.get("reason", "retirement_pending"))
     return {**result, "relay": relay}

@@ -1,10 +1,11 @@
-"""Preparación del clasificador de correo (Q8) por el instalador, una vez confirmado el commit y con el producto ya instalado.
+"""Prepare the Q8 mail classifier after the installation has committed.
 
-No descarga ni verifica nada por su cuenta: invoca la CLI del producto (`zerospace-mail model prepare`), que ya reutiliza descarga reanudable,
-verificación SHA-256, exclusión de preparaciones simultáneas y protección de la configuración. Los pesos y el runtime viven en models/, fuera de
-la app. Preparar no activa el correo, no concede permisos y no cambia cuentas, cadencia ni canales. Después retira, solo si el nuevo está validado y
-nada lo usa, la instalación gestionada del clasificador anterior (`model retire-legacy`). Un fallo se informa con una causa estable y es
-reanudable; nunca hace fallar ni revierte la instalación ya confirmada."""
+The installer delegates downloads, SHA-256 verification, preparation locking and configuration protection to
+`zerospace-mail model prepare`, which can resume an interrupted download. Weights and the runtime live in
+models/, outside the app. Preparation does not enable Mail, grant permissions or change accounts, schedules
+or channels. Retire the previous managed classifier with `model retire-legacy` only after the new one is
+verified and nothing uses the previous one. Failure is reported with a stable reason and can be retried;
+it never fails or reverses the committed installation."""
 from __future__ import annotations
 
 import json
@@ -47,7 +48,7 @@ def observe_runtime(root: Path, *, run=subprocess.run) -> tuple[bool, str | None
     if mail.get("enabled") is not True or mail.get("classifier_enabled", True) is not True or mail.get("provider") != "local":
         return None
     try:
-        result = run([str(root / "app/venv/bin/python"), "-B", "-I", "-c", _PROBE, str(config)],
+        result = run([str(root / "app/venv/bin/python"), "-B", "-X", "pycache_prefix=/dev/null", "-I", "-c", _PROBE, str(config)],
                      capture_output=True, timeout=8, check=False)
     except subprocess.TimeoutExpired:
         return False, "mail_classifier_runtime_timeout"
@@ -57,7 +58,7 @@ def observe_runtime(root: Path, *, run=subprocess.run) -> tuple[bool, str | None
 
 
 def _cli(root: Path, *arguments: str) -> list[str]:
-    return [str(root / "app/venv/bin/python"), "-B", "-I", "-s", "-E", "-m", "zerospace_mail", "--config-dir", str(root / "config"), *arguments]
+    return [str(root / "app/venv/bin/python"), "-B", "-X", "pycache_prefix=/dev/null", "-I", "-s", "-E", "-m", "zerospace_mail", "--config-dir", str(root / "config"), *arguments]
 
 
 def _call(root: Path, arguments: list[str], timeout: float, run) -> tuple[int, dict]:

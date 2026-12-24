@@ -4,6 +4,21 @@
 #import <Carbon/Carbon.h>
 #include <unistd.h>
 
+// Called by the fixed, signed Mail recipe. Only the digest leaves the bridge.
+// Mail exposes source as Unicode; refuse lossy conversions or unbounded hash lengths.
+@interface ZSMailReview : NSObject
++ (NSString *)sourceDigest:(NSString *)source;
+@end
+@implementation ZSMailReview
++ (NSString *)sourceDigest:(NSString *)source {
+    if (![source isKindOfClass:NSString.class] || !source.length) return nil;
+    NSString *lf=[[source stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"]
+                        stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
+    NSData *bytes=[lf dataUsingEncoding:NSUTF8StringEncoding allowLossyConversion:NO];
+    return bytes.length && bytes.length <= UINT32_MAX ? ZSDataDigest(bytes) : nil;
+}
+@end
+
 // ---- Mail body recovery: asks Mail to download the source of ONE verified message; returns status only, never content. ----
 static NSString *const kMailFetchScript =
 @"on fetch(accountId, pathList, indexId, mid, senderText, subjectText, operationName, desiredRead)\n"
@@ -100,6 +115,8 @@ static NSDictionary *MailFetch(NSDictionary *request) {
     return @{@"ok":@NO,@"error":status?:@"unknown",@"matched":@(value)};
 }
 static NSDictionary *MailComposeRecipe(NSDictionary *request) {
+    if (![@[@"senders",@"retire"] containsObject:request[@"recipe"]])
+        return Fail(@"unsupported_mail_recipe");
     NSDictionary *failure=ZSRecipePermission(@"com.apple.mail",@"mail_access_required");
     if (failure) return failure;
     NSString *recipe=ZSVerifiedRecipe(@"app/libexec/mail-compose.applescript",&failure);

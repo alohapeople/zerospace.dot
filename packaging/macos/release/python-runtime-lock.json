@@ -358,9 +358,10 @@
       "size": 173252,
       "sha256": "2283a07e2c21a2aa78d9c4442724ec1eb15f5e42a723b99cb3d822d48f5f7ad1",
       "parents": [
+        "direct",
         "huggingface-hub"
       ],
-      "scope": "runtime",
+      "scope": "core",
       "license": "MIT"
     },
     {

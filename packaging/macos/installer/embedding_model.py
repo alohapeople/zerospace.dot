@@ -33,7 +33,7 @@ def ensure(root, runtime, *, source=None, manifest=None, check_only=False, test_
     library = runtime / "app/libexec/vec0.dylib"
 
     def probe(bundle):
-        command = [str(runtime / "app/venv/bin/python"), "-B", "-I", "-m", "zerospace_memory.embeddings",
+        command = [str(runtime / "app/venv/bin/python"), "-B", "-X", "pycache_prefix=/dev/null", "-I", "-m", "zerospace_memory.embeddings",
                    str(bundle), str(library)]
         try:
             subprocess.run(command, check=True, timeout=180, capture_output=True)

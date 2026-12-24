@@ -815,6 +815,33 @@ def _connector_error(state):
     return result
 
 
+def _recent_inbound_identity_notice(runtime_root):
+    """Expose only the latest bounded, sanitized observation, not pending work."""
+    try:
+        fd = os.open(runtime_root / "debug.ndjson", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                return None
+            offset = max(0, info.st_size - 16384)
+            lines = os.pread(fd, 16384, offset).splitlines()
+        finally:
+            os.close(fd)
+    except OSError:
+        return None
+    for line in reversed(lines[1:] if offset else lines):
+        try:
+            event = json.loads(line)
+        except (ValueError, UnicodeError, RecursionError):
+            continue
+        if not isinstance(event, dict) or event.get("event_type") != "inbound.identity_unavailable":
+            continue
+        stage, at = event.get("stage"), event.get("ts")
+        if stage in ("directory", "pre_download", "pre_publication") and isinstance(at, str) and re.fullmatch(r"[0-9T:.Z-]{24}", at):
+            return {"reason": "identity_unavailable", "stage": stage, "at": at}
+    return None
+
+
 def public_error_reason(error: InstallerError) -> str | None:
     """Only known local evidence crosses the CLI boundary, never provider text."""
     if error.detail in _SAFE_CHANNEL_REASONS:
@@ -960,6 +987,45 @@ def _normalized_labels(test_mode: bool, running_labels: Callable[[], list[str]])
     }
 
 
+def _whatsapp_transport(root: Path, config: dict, auth: dict, job_pids: dict):
+    """The live account and worker ownership facts shared by status and admission."""
+    runtime_root = _runtime_root(root)
+    state = _launch_state(root)
+    state_pid = state.get("runtime_pid") if state else None
+    state_nonce = state.get("runtime_nonce") if state else None
+    try:
+        runtime_marker = _read_lock_marker(runtime_root / "runtime.lock")
+        auth_marker = _read_lock_marker(runtime_root / "auth" / "auth.lock")
+    except InstallerError:
+        runtime_marker = auth_marker = None
+    owned = bool(
+        runtime_marker and auth_marker
+        and type(state_pid) is int and isinstance(state_nonce, str)
+        and job_pids.get(WHATSAPP_NODE_LABEL) == state_pid
+        and runtime_marker[0].get("pid") == state_pid
+        and runtime_marker[0].get("nonce") == state_nonce
+        and runtime_marker[0].get("mode") == "daemon"
+        and auth_marker[0].get("pid") == state_pid
+        and auth_marker[0].get("mode") == "daemon"
+        and _process_alive(state_pid)
+    )
+    connected = bool(
+        owned and config["enabled"] and auth.get("registered")
+        and auth.get("phone") == _phone_from_jid(config.get("account_id"))
+        and _phone_from_jid(state.get("me_id")) == auth.get("phone")
+        and state.get("status") == "connected"
+        and (not state.get("auth_nonce") or auth_marker[0].get("nonce") == state["auth_nonce"])
+        and (not state.get("auth_generation") or state["auth_generation"] == auth.get("generation"))
+    )
+    return state, owned, connected
+
+
+def _channel_job_pids(test_mode, running_jobs, timeout):
+    prefix = os.environ.get("ZEROSPACE_TEST_LABEL_PREFIX", "") if test_mode else ""
+    return {label[len(prefix):] if prefix and label.startswith(prefix) else label: pid
+            for label, pid in (running_jobs(timeout) if running_jobs else {}).items()}
+
+
 def _status(
     root: Path,
     *,
@@ -1005,55 +1071,9 @@ def _status(
     jobs_budget = deadline - time.monotonic()
     if jobs_budget <= 0 and running_jobs is not None:
         _err("pairing_not_ready", component="launchagents", phase="inspect", detail="status_deadline_exceeded")
-    jobs = running_jobs(jobs_budget) if running_jobs is not None else {}
-    prefix = os.environ.get("ZEROSPACE_TEST_LABEL_PREFIX", "") if test_mode else ""
-    job_pids = {
-        label[len(prefix):] if prefix and label.startswith(prefix) else label: pid
-        for label, pid in jobs.items()
-    }
-    state = _launch_state(root)
-    connected_phone = _phone_from_jid(state.get("me_id")) if state else None
-    state_pid = state.get("runtime_pid") if state else None
-    state_nonce = state.get("runtime_nonce") if state else None
-    try:
-        runtime_marker = _read_lock_marker(runtime_root / "runtime.lock")
-        auth_marker = _read_lock_marker(runtime_root / "auth" / "auth.lock")
-    except InstallerError:
-        runtime_marker = None
-        auth_marker = None
-    runtime_owner_current = bool(
-        runtime_marker
-        and isinstance(state_pid, int)
-        and isinstance(state_nonce, str)
-        and runtime_marker[0].get("pid") == state_pid
-        and runtime_marker[0].get("nonce") == state_nonce
-        and runtime_marker[0].get("mode") == "daemon"
-        and _process_alive(state_pid)
-    )
-    auth_owner_current = bool(
-        auth_marker
-        and isinstance(state_pid, int)
-        and auth_marker[0].get("pid") == state_pid
-        and auth_marker[0].get("mode") == "daemon"
-        and _process_alive(state_pid)
-    )
-    whatsapp_job_pid = job_pids.get("com.alohapeople.zerospace.whatsapp-baileys")
-    bridge_job_pid = job_pids.get("com.alohapeople.zerospace.whatsapp-bridge")
-    runtime_connected = bool(
-        config["enabled"]
-        and auth.get("registered")
-        and auth.get("phone") == account_phone
-        and connected_phone == auth.get("phone")
-        and state is not None
-        and state.get("status") == "connected"
-        and whatsapp_job_pid is not None
-        and whatsapp_job_pid == state_pid
-        and runtime_owner_current
-        and auth_owner_current
-        and (not state.get("auth_nonce") or auth_marker[0].get("nonce") == state["auth_nonce"])
-        and (not state.get("auth_generation") or state["auth_generation"] == auth.get("generation"))
-    )
-    active = runtime_connected and bridge_job_pid is not None
+    job_pids = _channel_job_pids(test_mode, running_jobs, jobs_budget)
+    state, owned, runtime_connected = _whatsapp_transport(root, config, auth, job_pids)
+    active = runtime_connected and job_pids.get(WHATSAPP_BRIDGE_LABEL) is not None
     if active:
         pairing_state = "active"
     admission = _read_json_file(_runtime_root(root) / "inbound_state.json") or {}
@@ -1071,7 +1091,7 @@ def _status(
         "activation_pending": bool(policy.get("pending")),
         "runtime_connected": runtime_connected,
         "connector_error": _connector_error(state),
-        "runtime_owned": bool(runtime_owner_current and auth_owner_current and whatsapp_job_pid == state_pid),
+        "runtime_owned": owned,
         "admission_status": "activation_pending" if policy.get("pending") else "disable_pending" if policy.get("disabled_floor") is not None and config["enabled"] else "disabled" if not config["enabled"] else "enabled",
         "explicit_disabled": policy.get("disabled_floor") is not None,
         "channel": "whatsapp",
@@ -1090,6 +1110,8 @@ def _status(
         result["attention_count"] = len(attention)
         result["attention"] = [{"message_id": record.get("native_message_id"), "reason": record.get("attention_reason"),
             "dispatch_attempted": record.get("dispatch_attempted")} for record in attention[:100]]
+    if notice := _recent_inbound_identity_notice(runtime_root):
+        result["last_inbound_identity_notice"] = notice
     if session and session.get("state") == "qr_ready" and _session_is_live(session) and _session_deadline_is_valid(session):
         result.update({"qr_path": session.get("qr_path"), "qr_hash": session.get("qr_hash")})
     parked = legacy_parked_summary(_runtime_root(root))
@@ -1206,8 +1228,8 @@ def _enable_channel(
     updates = _identity_config_updates(auth, enabled=True)
     bound_phone = _phone_from_jid(config["account_id"])
     paired_session_id = _paired_session_preflight(root, auth, session_id)
-    # Sólo la sesión QR explícita, acreditada y con limpieza confirmada
-    # puede sustituir la identidad anterior; status no la autoriza.
+    # Only an explicit, verified QR session with confirmed cleanup can replace
+    # the previous identity. A status check does not authorize replacement.
     replacing_binding = bool(session_id and paired_session_id == session_id)
     if config["account_id"] and (bound_phone is None or bound_phone != auth["phone"]) and not replacing_binding:
         _err("AUTH_BINDING_MISMATCH", phase="identity")
@@ -1786,7 +1808,13 @@ def public_command(
     stop_label: Callable[[str], None] | None = None,
 ) -> tuple[dict[str, Any], int]:
     if operation == "status":
-        return _status(root, test_mode=test_mode, running_labels=running_labels, running_jobs=running_jobs), 0
+        data = _status(root, test_mode=test_mode, running_labels=running_labels, running_jobs=running_jobs)
+        if (root / "state/access.sqlite3").is_file():
+            try:
+                data.update(installed_imessage_control(root, "routing-attention", channel="whatsapp", timeout=3.0))
+            except InstallerError:
+                data["routing_attention"] = {"status": "unavailable"}
+        return data, 0
     runtime_root = _runtime_root(root)
     if operation == "pair-start":
         with TransactionLock(root.parent):
@@ -1884,28 +1912,194 @@ def public_command(
 IMESSAGE_LABEL = "com.alohapeople.zerospace.imessage"
 
 
+def _explicit_send_available(root: Path, channel: str, config: Any, policy: dict, *, test_mode: bool):
+    """Private callback in the existing runtime child, only for a new send."""
+    from .cli import _channel_jobs
+
+    def running_jobs(timeout):
+        return _channel_jobs(root, test_mode=test_mode, timeout=timeout)
+
+    if channel == "imessage":
+        jobs = _channel_job_pids(test_mode, running_jobs, 10.0)
+        return jobs.get(IMESSAGE_LABEL, 0) > 0
+    deadline = time.monotonic() + 20.0
+    identity = _safe_config(root)
+    if (not identity["enabled"] or identity["account_id"] != config.whatsapp.account_id
+            or _runtime_root(root).resolve() != Path(config.whatsapp.runtime_root).resolve()):
+        return False
+    credential_file = _runtime_root(root) / "auth/state.json"
+
+    def credential_identity():
+        try:
+            return _config_stat(credential_file.lstat())
+        except FileNotFoundError:
+            return None
+
+    checked = credential_identity()
+    auth = _inspect_auth(root, test_mode=test_mode)
+    if credential_identity() != checked:
+        return False
+    remaining = deadline - time.monotonic()
+    if remaining <= 0 or auth.get("error_code"):
+        return False
+    jobs = _channel_job_pids(test_mode, running_jobs, remaining)
+    bridge_pid = jobs.get(WHATSAPP_BRIDGE_LABEL, 0)
+
+    def still_available(current_policy):
+        # Re-observe the live owner and account immediately before enqueue.
+        # This witness is used only by this send, never by a later command.
+        current_auth = auth
+        observed = credential_identity()
+        if observed != checked:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            current_auth = _inspect_auth(root, test_mode=test_mode, timeout=min(10.0, remaining))
+            if current_auth.get("error_code") or credential_identity() != observed:
+                return False
+        state, _, connected = _whatsapp_transport(root, identity, current_auth, jobs)
+        return (connected and _process_alive(bridge_pid)
+                and (not state.get("activation_token") or bool(current_policy)))
+
+    return still_available if still_available(policy) else False
+
+
+def _explicit_recovery_id(arguments: dict[str, Any]) -> str | None:
+    """Validate correlation fields for reporting only, never for admission."""
+    calling = arguments.get("calling_thread_id")
+    thread = arguments.get("thread_id")
+    request = arguments.get("request_id")
+    if calling and thread and calling != thread:
+        return None
+    for value in (thread or calling, request):
+        if not isinstance(value, str) or not value.strip() or value != value.strip() or any(ord(c) < 32 for c in value):
+            return None
+    return request
+
+
+def _explicit_response_valid(value: Any, operation: str, arguments: dict[str, Any]) -> bool:
+    if not isinstance(value, dict):
+        return False
+    success = {"send": ("queued", "existing"), "delivery": ("delivery",), "reconcile-send": ("existing",)}
+    if value.get("status") in success[operation]:
+        return (value.get("request_id") == arguments.get("request_id")
+                and value.get("channel") == arguments.get("channel")
+                and isinstance(value.get("queue_id"), str)
+                and re.fullmatch(r"exp-[0-9a-f]{64}", value["queue_id"]) is not None
+                and value.get("delivery_status") in ("PENDING", "SENDING", "SENT", "ERROR", "UNCERTAIN"))
+    return value.get("status") in ("rejected", "publication_unconfirmed") and isinstance(value.get("error_code"), str)
+
+
+def _resident_directed_send(root: Path, **arguments: Any) -> dict[str, Any]:
+    """Submit once from the native CLI, retaining the original ID on a lost reply."""
+    from .app_host import lifetime_module
+    try:
+        from . import channel_admission
+    except ImportError as exc:
+        if "channel_admission" not in str(exc):
+            raise
+        from zerospace_messaging import channel_admission
+
+    channel = arguments["channel"]
+    context = lifetime_module().current()
+    operation = "send"
+    try:
+        payload = {key: value for key, value in arguments.items() if key != "channel"}
+        value = channel_admission.request(root, channel, payload, context=context,
+                                          codex_home=os.environ.get("CODEX_HOME"))
+    except channel_admission.AdmissionUnavailable:
+        if context is None:
+            return {"status": "rejected", "error_code": "channel_unavailable"}
+        operation = "reconcile-send"
+        try:
+            # Nothing in this invocation was released. A previous invocation
+            # may nevertheless have admitted the same request. Match its
+            # persisted intent in the native read-only control; never send.
+            value = (None if context.stop_event.is_set() else
+                     installed_imessage_control(root, operation, **arguments))
+        except InstallerError as exc:
+            if exc.code not in {"preflight_failed", "NATIVE_CLEANUP_UNCONFIRMED"}:
+                raise
+            value = None  # The prior publication could not be established.
+    except channel_admission.AdmissionUnconfirmed:
+        value = None
+    if _explicit_response_valid(value, operation, arguments):
+        if value["status"] in {"queued", "existing"}:
+            delivery = value["delivery_status"]
+            if delivery == "ERROR":
+                # The transport's persisted error is authoritative, not an
+                # inference from timeout or a missing acknowledgement.
+                value = {**value, "error_code": value.get("error") or delivery}
+            elif delivery != "SENT":
+                value = {**value, "error_code": "delivery_unconfirmed"}
+        return value
+    if request := _explicit_recovery_id(arguments):
+        return {"status": "publication_unconfirmed", "error_code": "publication_unconfirmed",
+                "channel": channel, "request_id": request}
+    _err("preflight_failed", component=channel, phase="send",
+         detail="installed_runtime_unavailable_or_resolution_rejected")
+
+
 def installed_imessage_control(root: Path, operation: str, *, timeout: float | None = 60.0, **arguments: Any) -> dict[str, Any]:
     """Run the installed control and carry native cleanup across the second Python."""
     from .app_host import lifetime_module
     native = lifetime_module()
     context = native.current()
     executable = root / "app" / "venv" / "bin" / "python"
-    setup = "import json,sys;from pathlib import Path;sys.path.insert(0,sys.argv[1]);from zerospace_messaging.channel_control import installed_imessage_control;"
-    call = "installed_imessage_control(Path(sys.argv[2]),sys.argv[3],**json.loads(sys.argv[4]))"
+    explicit = operation in {"send", "delivery", "reconcile-send"}
+    setup = "import json,sys;from pathlib import Path;sys.path.insert(0,sys.argv[1]);"
+    setup += ("from zerospace_messaging.channel_send import installed_channel_request as control;" if explicit else
+              "from zerospace_messaging.channel_control import installed_imessage_control as control;")
+    call = "control(Path(sys.argv[2]),sys.argv[3],**json.loads(sys.argv[4]))"
+    if operation == "send":
+        # Same validated installer zipapp and app runtime, in one existing child.
+        # Load its readiness predicate only if the requested ID is not in the queue.
+        setup += """
+root = Path(sys.argv[2])
+arguments = json.loads(sys.argv[4])
+test_mode = arguments.pop("test_mode")
+def available(config, policy):
+    sys.path.append(str(root/"app/zerospace_installer.pyz"))
+    from zerospace_installer.channel_admin import _explicit_send_available
+    return _explicit_send_available(root, arguments["channel"], config, policy, test_mode=test_mode)
+"""
+        call = "control(root,'send',public_send_available=available,**arguments)"
     if context is not None:
         script = setup + "from zerospace_messaging.native_lifetime import run_attached;print(json.dumps(run_attached(lambda:" + call + ")))"
     else:
         script = setup + "print(json.dumps(" + call + "))"
-    command = [str(executable), "-B", "-I", "-s", "-E", "-c", script,
+    command = [str(executable), "-B", "-X", "pycache_prefix=/dev/null", "-I", "-s", "-E", "-c", script,
                str(root / "app" / "src"), str(root), operation, json.dumps(arguments)]
     started = time.monotonic()
     cause, child_exit = "unclassified", None
+    start_released = False
+
+    def observe_start_release():
+        nonlocal start_released
+        start_released = True
+
+    def cleanup_unconfirmed():
+        diagnostic = None
+        if context is not None:
+            context.mark_unclean("child_cleanup_unconfirmed")
+            if operation == "send" and start_released and (request := _explicit_recovery_id(arguments)):
+                diagnostic = {"publication_request_id": request}
+        _err("NATIVE_CLEANUP_UNCONFIRMED", component="imessage", phase=operation, diagnostic=diagnostic)
+
     try:
-        limit = None if operation in {"send", "delivery"} else 1024 * 1024
+        limit = None if explicit else 1024 * 1024
         if context is not None:
             if context.root != root.resolve(strict=True):
                 raise native.NativeProtocolError("native_control_root_mismatch")
-            result = native.run_child(command, context=context, timeout=timeout, max_stdout=limit)
+            try:
+                result = native.run_child(command, context=context, timeout=timeout, max_stdout=limit,
+                                          **({"on_start_released": observe_start_release} if operation == "send" else {}))
+            except Exception as exc:
+                # The child can run before READY is observed. A failure from
+                # this runner after START must not be reported as prelaunch.
+                if start_released and not (isinstance(exc, subprocess.TimeoutExpired) and context.clean):
+                    cleanup_unconfirmed()
+                raise
         elif operation in {"internal-conversations", "internal-read", "internal-confirm", "internal-send", "internal-status", "message-send"}:
             result = native.receipt_command(command)
         else:
@@ -1918,16 +2112,15 @@ def installed_imessage_control(root: Path, operation: str, *, timeout: float | N
             cause = "output_limit"
             raise ValueError("installed channel operation failed")
         value = json.loads(result.stdout)
-        if not isinstance(value, dict):
+        valid = _explicit_response_valid(value, operation, arguments) if explicit else isinstance(value, dict)
+        if not valid:
             cause = "invalid_response"
             if context is not None:
                 context.mark_unclean("child_protocol_invalid")
             raise ValueError("invalid installed response")
         return value
     except (native.NativeCleanupUnconfirmed, native.NativeProtocolError):
-        if context is not None:
-            context.mark_unclean("child_cleanup_unconfirmed")
-        _err("NATIVE_CLEANUP_UNCONFIRMED", component="imessage", phase=operation)
+        cleanup_unconfirmed()
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         if context is not None and isinstance(exc, (json.JSONDecodeError, UnicodeError)):
             context.mark_unclean("child_protocol_invalid")
@@ -1939,6 +2132,13 @@ def installed_imessage_control(root: Path, operation: str, *, timeout: float | N
             cause = "invalid_json"
         elif type(exc) is ValueError and exc.args == ("invalid_child_timeout",):
             cause = "invalid_timeout"
+        # A cleanly reaped child can still have published before losing its
+        # response. Correlate that uncertainty only when the send could run.
+        if (operation == "send" and (context is None or start_released)
+                and cause in {"child_exit", "timeout", "invalid_json", "invalid_response"}
+                and (request := _explicit_recovery_id(arguments))):
+            return {"status": "publication_unconfirmed", "error_code": "publication_unconfirmed",
+                    "channel": arguments.get("channel"), "request_id": request}
         _err("preflight_failed", component="imessage", phase=operation,
              detail="installed_runtime_unavailable_or_resolution_rejected", diagnostic={
                  "cause": cause, "budget_ms": diagnostic_milliseconds(timeout, 20000),
@@ -1948,38 +2148,21 @@ def installed_imessage_control(root: Path, operation: str, *, timeout: float | N
 
 def explicit_command(root: Path, operation: str, *, channel: str, request_id: str, thread_id: str | None = None,
                      text: str = "", attachments: list[str] | None = None, expected_binding=None, expected_files=None,
-                     target: dict[str, str] | None = None, **callbacks: Any) -> tuple[dict[str, Any], int]:
+                     target: dict[str, str] | None = None, test_mode: bool = False, **_callbacks: Any) -> tuple[dict[str, Any], int]:
     if operation not in {"send", "delivery"} or channel not in {"imessage", "whatsapp"}:
         _err("USAGE", component="channel", phase="parse")
-    def call(available=False):
-        data = installed_imessage_control(root, operation, channel=channel, request_id=request_id,
-            thread_id=thread_id, calling_thread_id=os.environ.get("CODEX_THREAD_ID"), text=text,
-            attachments=attachments or [], admission_available=available, timeout=None if operation == "send" else 60.0,
-            **({"expected_binding": expected_binding, "expected_files": expected_files} if expected_binding is not None else {}),
-            **({"target": target} if target else {}))
-        return data, 34 if data.get("error_code") else 0
+    scope = dict(channel=channel, request_id=request_id, thread_id=thread_id, calling_thread_id=os.environ.get("CODEX_THREAD_ID"))
     if operation == "delivery":
-        return call()
-    with TransactionLock(root.parent, mode="SH"):
-        if pending_journals(root) or skills.repair_journal(root).exists():
-            _err("transaction_failed", component="transaction", phase="read", detail="recovery_required")
-        existing, code = call()
-        if existing.get("error_code") != "channel_admission_required":
-            return existing, code
-        if channel == "imessage":
-            state, _ = imessage_command(root, "status", **callbacks)
-            available = state.get("service_running") and (state.get("availability") or {}).get("status") == "available"
-        else:
-            try:
-                state, _ = public_command(root, "status", session_id=None, **callbacks)
-            except InstallerError:
-                raise
-            except Exception:
-                _err("preflight_failed", component="whatsapp", phase=operation, detail="channel_status_inspection_failed")
-            available = state.get("pairing_state") == "active"
-        if not state.get("enabled") or state.get("activation_pending") or state.get("explicit_disabled") or not available:
-            return {"status":"rejected", "error_code":"channel_unavailable"}, 34
-        return call(True)
+        data = installed_imessage_control(root, operation, **scope)
+    else:
+        with TransactionLock(root.parent, mode="SH"):
+            if pending_journals(root) or skills.repair_journal(root).exists():
+                _err("transaction_failed", component="transaction", phase="read", detail="recovery_required")
+            send_arguments = dict(**scope, text=text, attachments=attachments or [],
+                                  expected_binding=expected_binding, expected_files=expected_files, target=target)
+            data = (_resident_directed_send(root, **send_arguments) if target is not None else
+                    installed_imessage_control(root, operation, timeout=None, test_mode=test_mode, **send_arguments))
+    return data, 34 if data.get("error_code") else 0
 
 
 def card_command(root: Path, *, channel: str, thread_id: str | None = None, **_callbacks: Any) -> tuple[dict[str, Any], int]:
@@ -2130,7 +2313,8 @@ def imessage_command(root: Path, operation: str, *, test_mode: bool, running_lab
         native = False
         ready = None
         try:
-            candidate = installed_imessage_control(root, "admission-prepare", token=activation_token, timeout=enable_budget())
+            candidate = installed_imessage_control(root, "admission-prepare", token=activation_token,
+                                                   overrides={"activation_hold": True}, timeout=enable_budget())
             activation_token = candidate.get("token")
             with _service_start_permission(root, [] if before_running else [IMESSAGE_LABEL]) as native:
                 _write_imessage_enabled(root, True)

@@ -1,4 +1,4 @@
-"""Contrato PCM común para Apple y la API pública ndarray de Whisper."""
+"""Shared PCM contract for Apple and Whisper's public ndarray API."""
 from __future__ import annotations
 
 from pathlib import Path

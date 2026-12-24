@@ -92,11 +92,17 @@ def observe(root, wanted, *, clock=time.time):
             row('whatsapp_connection', None, 'probe_timeout')
     if wanted['gateway']:
         try:
+            from zerospace_models import registration
+            from .abandoned_runs import _independent_gateway
             runtime = root/'state/model-gateway'
-            launch = _json(runtime/'launch.json')
+            port = registration.launch_port(runtime)
+            if registration.preferred_form(root) == 'native':
+                pid = int(registration.private_file(runtime/'bridge.pid', 64).decode('ascii').strip())
+                if not _independent_gateway(root, pid):
+                    raise ValueError('gateway_identity_unavailable')
             token = (runtime/'token').read_text().strip()
             def get(path):
-                request = urllib.request.Request(f"http://127.0.0.1:{int(launch.get('port', 19490))}{path}",
+                request = urllib.request.Request(f"http://127.0.0.1:{port}{path}",
                     headers={'Authorization': 'Bearer '+token, 'X-ZeroSpace-Probe': 'updater'})
                 with urllib.request.urlopen(request, timeout=2) as response:
                     return json.load(response)
@@ -114,7 +120,7 @@ def observe(root, wanted, *, clock=time.time):
     return rows
 
 
-def capture(root, transaction_id, *, observer=observe):
+def capture(root, transaction_id, *, observer=observe, first_setup=None, noop=False):
     from .transaction import current_lock
     if current_lock(root.parent, mode='EX') is None:
         fail('NATIVE_OWNER_UNCERTAIN', component='baseline', phase='lock')
@@ -122,11 +128,15 @@ def capture(root, transaction_id, *, observer=observe):
     if state.get('a') == transaction_id and 'baseline' in state:
         return state
     wanted = desired(root)
-    for key in ('outcome', 'reason', 'next_action', 'picker'):
+    for key in ('outcome', 'reason', 'next_action', 'picker', 'first_setup', 'pending_dependency',
+                'checks', 'warnings', 'actual'):
         state.pop(key, None)
     state.update(v=1, attempt=os.environ.get('ZEROSPACE_UPDATE_ATTEMPT', transaction_id), a=transaction_id,
-                 b=None, phase='prepared', obligation='resume_a', desired=wanted,
-                 baseline=observer(root, wanted), primary=None, secondary=None, result=None, final_result="success")
+                 b=None, phase='finalizing' if noop else 'prepared', obligation='finalize' if noop else 'resume_a',
+                 desired=wanted, baseline=[] if first_setup is not None else observer(root, wanted),
+                 primary=None, secondary=None, result=None, final_result="noop" if noop else "success")
+    if first_setup is not None:
+        state['first_setup'] = first_setup
     recovery.save(root, state)
     return state
 
@@ -169,33 +179,51 @@ def verify(root, transaction_id, *, observer=observe, clock=time.monotonic, slee
 def keep_awake(root, operation, *, enabled=None):
     """The independent caffeinate job never enters the native permit's labels."""
     import subprocess
-    from .app_host import keep_awake_label, validate_keep_awake_plist
+    from .app_host import validate_keep_awake_plist
     from .cli import _keep_awake_path, _test_mode, _launchctl
     state = recovery.load(root)
     if not (state.get('desired', {}).get('keep_awake') if enabled is None else enabled):
         return
     path = _keep_awake_path(test_mode=_test_mode())
-    validate_keep_awake_plist(path)
+    if operation != 'verify_removed':
+        validate_keep_awake_plist(path)
     label = path.stem
     ctl = _launchctl(test_mode=_test_mode())
     target = f'gui/{os.getuid()}/{label}'
     def call(args):
         return subprocess.run([ctl, *args], capture_output=True, timeout=10)
-    present = call(['print', target])
-    if operation == 'stop' and present.returncode == 0:
+    def inspect():
+        try:
+            result = call(['print', target])
+        except (OSError, subprocess.SubprocessError):
+            fail('NATIVE_CLEANUP_UNCONFIRMED', component='keep_awake', phase='inspect')
+        if operation != 'start' and result.returncode not in (0, 3, 113):
+            fail('NATIVE_CLEANUP_UNCONFIRMED', component='keep_awake', phase='inspect')
+        return result
+
+    present = inspect()
+    if operation == 'verify_removed' and present.returncode == 0:
+        fail('NATIVE_CLEANUP_UNCONFIRMED', component='keep_awake', phase='removal')
+    if operation in ('stop', 'inspect', 'restore') and present.returncode == 0:
         from .app_host import lifetime_module, process_gone
         match = re.search(rb'^\s*pid\s*=\s*(\d+)\s*$', present.stdout, re.M)
         owner = lifetime_module().process_identity(int(match[1])) if match else None
-        if owner and (owner['uid'] != os.getuid() or owner['executable'] != '/usr/bin/caffeinate'):
+        if (owner and (owner['uid'] != os.getuid() or owner['executable'] != '/usr/bin/caffeinate')
+                or not owner and not re.search(rb'^\s*state\s*=\s*(waiting|not running)\s*$', present.stdout, re.M)):
             fail('NATIVE_OWNER_UNCERTAIN', component='keep_awake', phase='stop')
+        if operation in ('inspect', 'restore'):
+            return True
         result = call(['bootout', target])
-        if result.returncode or call(['print', target]).returncode == 0:
+        if result.returncode or inspect().returncode == 0:
             fail('NATIVE_CLEANUP_UNCONFIRMED', component='keep_awake', phase='stop')
         deadline = time.monotonic()+10
         while owner and not process_gone(owner):
             if time.monotonic() >= deadline:
                 fail('NATIVE_CLEANUP_UNCONFIRMED', component='keep_awake', phase='stop')
             time.sleep(.05)
-    elif operation == 'start' and present.returncode != 0:
-        if call(['bootstrap', f'gui/{os.getuid()}', str(path)]).returncode:
+    elif operation in ('start', 'restore') and present.returncode != 0:
+        if (call(['bootstrap', f'gui/{os.getuid()}', str(path)]).returncode
+                or operation == 'restore' and not keep_awake(root, 'inspect', enabled=True)):
             fail('preflight_failed', component='keep_awake', phase='resume')
+    elif operation == 'inspect':
+        return False

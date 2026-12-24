@@ -253,8 +253,11 @@ def _project_wheel_valid(path: Path, checkout: Path, staging: Path) -> bool:
                 return False
             if any(name.startswith(("zerospace_connect/", "zerospace_tasks/")) for name in names):
                 return False
+            if "zerospace_messaging/simulate_imessage_inbound.py" in names:
+                return False
             for required_name in (
                 "zerospace_task/__init__.py",
+                "zerospace_data/__init__.py",
                 "zerospace_messaging/__init__.py",
                 "zerospace_messaging/attachments.py",
                 "zerospace_asr/__init__.py",
@@ -264,13 +267,13 @@ def _project_wheel_valid(path: Path, checkout: Path, staging: Path) -> bool:
                 if required_name not in names:
                     return False
             entry_points = archive.read(entry_points_name).decode("utf-8")
-            if "zerospace-connect = " in entry_points:
+            if any(f"{name} = " in entry_points for name in ("zerospace-connect", "zerospace-simulate-imessage")):
                 return False
             if any(f"{script} = " not in entry_points for script in (
                 "zerospace-task",
+                "zerospace-data",
                 "zerospace-imessage-bridge",
                 "zerospace-whatsapp-bridge",
-                "zerospace-simulate-imessage",
             )):
                 return False
             payload = b"".join(archive.read(name) for name in names)

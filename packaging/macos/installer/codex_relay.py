@@ -8,6 +8,7 @@ an older relay, the result asks for the documented manual restart.
 """
 import os
 from pathlib import Path
+from subprocess import SubprocessError
 
 
 def _home(root: Path) -> Path:
@@ -26,9 +27,12 @@ def prepare(root: Path) -> dict:
     workspace_project._runtime_path(root)
     try:
         from zerospace_messaging.relay_recovery import verify_app
-        from zerospace_codex import relay_setup
+        from zerospace_codex import relay_setup, runtime_config
         bundle = verify_app()
-    except (ImportError, OSError, ValueError):
+        config = root / 'config/messaging.toml'
+        if os.path.lexists(config):
+            runtime_config.verify_writer_override(config)
+    except (ImportError, OSError, ValueError, SubprocessError):
         return {'status': 'PENDING', 'reason': 'codex_app_unverified'}
     try:
         data = relay_setup.prepare(root, home=_home(root), bundle=bundle)

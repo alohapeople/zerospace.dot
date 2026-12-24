@@ -1,6 +1,6 @@
 # ZeroSpace for macOS
 
-ZeroSpace connects Codex on your Mac to local tools and messaging. R234 is the current installer for Apple Silicon. Its minimum target is macOS 14.
+ZeroSpace connects Codex on your Mac to local tools and messaging. R279 is the current installer for Apple Silicon. Its minimum target is macOS 14.
 
 ## Install
 
@@ -32,15 +32,17 @@ ZeroSpace uses its model gateway to supply shared instructions, the conversation
 
 For local Ollama tasks, ZeroSpace keeps a single copy of the original assignment when Codex shortens the conversation. Models loaded indefinitely stay in memory after a request. Temporary loads follow the Ollama server settings.
 
-R234 lists every local Ollama chat model currently loaded in memory. After loading or unloading a model, check `ollama ps` and run `"$HOME/Library/Application Support/ZeroSpace/bin/zerospace" model-gateway status`. An open Codex session may keep the old list until its next refresh. Reopen the picker on the connected Mac or phone after that refresh.
+ZeroSpace lists every local Ollama chat model currently loaded in memory. After loading or unloading a model, check `ollama ps` and run `"$HOME/Library/Application Support/ZeroSpace/bin/zerospace" model-gateway status`. An open Codex session may keep the old list until its next refresh. Reopen the picker on the connected Mac or phone after that refresh.
 
 Scheduled messages use the same delivery path as internal messages. If a connection fails before transmission, ZeroSpace can retry with the same reference. If delivery is uncertain, it checks for the original message before taking any further action. Cancelling a Dot pairing message before transmission now frees the pending slot immediately.
+
+R279 separates Task, routine and pending-item state from conversation-log ingestion. Its data service provides queries and reporting for this state. It also refreshes the model gateway and the workspace role guides.
 
 You can give Zero a name and an optional emoji, or restore 🌑 Zero.
 
 If your Dot link predates the cloud relay, pair again. Existing cloud links remain active. Updating the onboarding text does not rewrite an existing Dot automation. Only forward requests the user has authorized. The new automation trusts original requests from ZeroSpace conversations for the specific action requested.
 
-Run the same commands to update an existing installation directly to R234. The launcher submits the verified release to the installed Doctor and prints its receipt. Check progress with:
+Run the same commands to update an existing installation directly to R279. The launcher submits the verified release to the installed Doctor and prints its receipt. Check progress with:
 
 ```sh
 "$HOME/Library/Application Support/ZeroSpace/bin/zerospace" doctor update --json

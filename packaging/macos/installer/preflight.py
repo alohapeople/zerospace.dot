@@ -228,7 +228,7 @@ def _reject_json_constant(value: str) -> None:
 
 
 def _is_unattempted_whatsapp_audio_capture(record: dict[str, Any], key: str, runtime_root: Path, config: dict[str, Any]) -> bool:
-    """Acredita sólo la captura ASR anterior que el runtime puede recuperar."""
+    """Verify only a legacy audio capture that the runtime can recover."""
     if (record.get("channel") != "whatsapp" or record.get("delivery_mode") is not None or
             record.get("status") != "captured" or record.get("dispatch_attempted") is not False):
         return False
@@ -275,8 +275,8 @@ def _is_unattempted_whatsapp_audio_capture(record: dict[str, Any], key: str, run
         audio_path = event["audio_path"]
         if not isinstance(audio_path, str) or not Path(audio_path).is_absolute() or payload["attachments"] != [{"path": audio_path, "name": event.get("audio_filename") or Path(audio_path).name}]:
             return False
-        # El evento canónico del escritor ya contiene los defaults normalizados.
-        # Igual que inbound_source_payload_hash, sólo excluye ID de evento y hora de recepción.
+        # The writer's canonical event already contains normalized defaults.
+        # Like inbound_source_payload_hash, exclude only the event ID and receipt time.
         source_hash = digest({field: value for field, value in event.items() if field not in {"event_id", "received_at"}})
         return source_hash == record["source_payload_hash"] == source["source_payload_hash"] == payload_source["source_payload_hash"]
     except (KeyError, TypeError, ValueError, OSError):
@@ -496,6 +496,7 @@ def _installed_python_validation(root: Path, script: str, *arguments: Path) -> b
             [
                 str(root / "app/venv/bin/python"),
                 "-B",
+                "-X", "pycache_prefix=/dev/null",
                 "-I",
                 "-s",
                 "-E",
@@ -816,7 +817,7 @@ def routing_operational_check(root: Path) -> dict[str, str]:
         if not valid: return _result('task-routing','fail','TASK_ROUTING_INSTALL_INVALID','invalid_routing_interface')
         command = [str(path),str(root)]
     else:
-        command = [str(root/'app/venv/bin/python'),'-B','-I','-s','-E','-c',_ROUTING_PROBE_SCRIPT,str(root)]
+        command = [str(root/'app/venv/bin/python'),'-B','-X','pycache_prefix=/dev/null','-I','-s','-E','-c',_ROUTING_PROBE_SCRIPT,str(root)]
     # Caller environment carries attributable CODEX_HOME; -I/-E isolate imports.
     environment = os.environ.copy()
     environment.pop('PYTHONPATH',None);environment.pop('PYTHONHOME',None)
@@ -850,6 +851,8 @@ def skill_integrity_checks(root: Path, metadata: dict) -> list[dict[str, str]]:
     if metadata.get("skill"):
         from . import skills
         generation = skills.metadata_generation(metadata)
+        if generation == "project_before_data" and (root / "app" / skills.DATA.relative).exists():
+            checks.append(_result("skill:zerospace-data", "fail", "installed_metadata_invalid"))
         for spec in skills._generation_specs(generation):
             try:
                 skills.verify(metadata[spec.metadata_key], spec, canonical=root / "app" / spec.relative,
@@ -900,6 +903,8 @@ def installed_checks(root: Path, *, deep_hashes: bool = True) -> list[dict[str, 
         "task-cli": root / "bin/zerospace-task",
         "installer": root / "app/zerospace_installer.pyz",
     }
+    if metadata and metadata.get("data_skill"):
+        tools["data-cli"] = root / "bin/zerospace-data"
     ffmpeg_declared = audio_component_declared(metadata, "ffmpeg")
     model_declared = audio_component_declared(metadata, "model")
     for name, path in tools.items():
@@ -911,7 +916,7 @@ def installed_checks(root: Path, *, deep_hashes: bool = True) -> list[dict[str, 
     if deep_hashes and metadata and not test_mode:
         private_env = {"PATH": f"{root}/toolchain/node/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(Path.home()), "LANG": "C", "LC_ALL": "C", "PYTHONNOUSERSITE": "1", "PYTHONPATH": ""}
         version_commands = {
-            "python-version": ([str(tools["python"]), "-B", "-I", "-s", "-E", "--version"], f"Python {metadata['toolchain']['python']}"),
+            "python-version": ([str(tools["python"]), "-B", "-X", "pycache_prefix=/dev/null", "-I", "-s", "-E", "--version"], f"Python {metadata['toolchain']['python']}"),
             "node-version": ([str(tools["node"]), "--version"], f"v{metadata['toolchain']['node']}"),
             "node-architecture": ([str(tools["node"]), "-p", "process.arch"], "arm64"),
             "npm-version": ([str(tools["npm"]), "--version"], metadata["toolchain"]["npm"]),

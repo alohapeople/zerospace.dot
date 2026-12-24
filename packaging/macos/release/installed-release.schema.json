@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "additionalProperties": false,
+  "unevaluatedProperties": false,
   "required": [
     "schema_version",
     "transaction_id",
@@ -20,75 +20,137 @@
     "installed_components",
     "installed_at"
   ],
-  "allOf": [
-    {
-      "oneOf": [
-        {
-          "not": {
-            "anyOf": [
-              {"required": ["skill"]},
-              {"required": ["messaging_skill"]},
-              {"required": ["channel_skill"]},
-              {"required": ["planner_skill"]}
-            ]
-          }
-        },
-        {
-          "required": ["skill"],
-          "properties": {"skill": {"$ref": "#/$defs/legacyTaskSkill"}},
-          "not": {"anyOf": [{"required": ["messaging_skill"]}, {"required": ["channel_skill"]}, {"required": ["planner_skill"]}]}
-        },
-        {
-          "required": ["skill", "messaging_skill"],
-          "properties": {
-            "skill": {"$ref": "#/$defs/taskSkill"},
-            "messaging_skill": {"$ref": "#/$defs/messagingSkill"}
-          },
-          "not": {"anyOf": [{"required": ["channel_skill"]}, {"required": ["planner_skill"]}]}
-        },
-        {
-          "required": ["skill", "messaging_skill", "channel_skill"],
-          "properties": {
-            "skill": {"$ref": "#/$defs/taskSkill"},
-            "messaging_skill": {"$ref": "#/$defs/messagingSkill"},
-            "channel_skill": {"$ref": "#/$defs/channelSkill"}
-          },
-          "not": {"required": ["planner_skill"]}
-        },
-        {
-          "required": ["skill", "messaging_skill", "channel_skill", "planner_skill"],
-          "properties": {
-            "skill": {"$ref": "#/$defs/taskSkill"},
-            "messaging_skill": {"$ref": "#/$defs/messagingSkill"},
-            "channel_skill": {"$ref": "#/$defs/channelSkill"},
-            "planner_skill": {"$ref": "#/$defs/plannerSkill"}
-          }
-        }
-      ]
+  "if": {"required": ["browser_skill"]},
+  "then": {
+    "required": ["skill","messaging_skill","channel_skill","automation_skill","mail_skill","calendar_skill","notes_skill","contacts_skill","reminders_skill","doctor_skill","secrets_skill","browser_skill"],
+    "properties": {
+      "skill": {"$ref": "#/$defs/projectLauncher", "properties": {
+        "destination": {"pattern": "^/.*/skills/zerospace-task$"},
+        "files": {"required": ["scripts/zerospace-task"], "maxProperties": 1}
+      }},
+      "messaging_skill": {"$ref": "#/$defs/projectLauncher", "properties": {
+        "destination": {"pattern": "^/.*/skills/zerospace-messaging$"},
+        "files": {"required": ["scripts/zerospace-messaging","scripts/zerospace-verify"], "maxProperties": 2}
+      }},
+      "channel_skill": {"$ref": "#/$defs/projectLauncher", "properties": {
+        "destination": {"pattern": "^/.*/skills/zerospace-channel$"},
+        "files": {"required": ["scripts/zerospace-channel"], "maxProperties": 1}
+      }},
+      "automation_skill": {"$ref": "#/$defs/projectLauncher", "properties": {
+        "destination": {"pattern": "^/.*/skills/zerospace-automation$"},
+        "files": {"required": ["scripts/zerospace-automation"], "maxProperties": 1}
+      }},
+      "mail_skill": {"$ref": "#/$defs/projectLauncher", "properties": {
+        "destination": {"pattern": "^/.*/skills/zerospace-mail$"},
+        "files": {"required": ["scripts/zerospace-mail"], "maxProperties": 1}
+      }},
+      "calendar_skill": {"$ref": "#/$defs/projectLauncher", "properties": {
+        "destination": {"pattern": "^/.*/skills/zerospace-calendar$"},
+        "files": {"required": ["scripts/zerospace-calendar"], "maxProperties": 1}
+      }},
+      "notes_skill": {"$ref": "#/$defs/projectLauncher", "properties": {
+        "destination": {"pattern": "^/.*/skills/zerospace-notes$"},
+        "files": {"required": ["scripts/zerospace-notes"], "maxProperties": 1}
+      }},
+      "contacts_skill": {"$ref": "#/$defs/projectLauncher", "properties": {
+        "destination": {"pattern": "^/.*/skills/zerospace-contacts$"},
+        "files": {"required": ["scripts/zerospace-contacts"], "maxProperties": 1}
+      }},
+      "reminders_skill": {"$ref": "#/$defs/projectLauncher", "properties": {
+        "destination": {"pattern": "^/.*/skills/zerospace-reminders$"},
+        "files": {"required": ["scripts/zerospace-reminders"], "maxProperties": 1}
+      }},
+      "doctor_skill": {"$ref": "#/$defs/projectLauncher", "properties": {
+        "destination": {"pattern": "^/.*/skills/zerospace-doctor$"},
+        "files": {"required": ["scripts/zerospace-doctor"], "maxProperties": 1}
+      }},
+      "secrets_skill": {"$ref": "#/$defs/projectLauncher", "properties": {
+        "destination": {"pattern": "^/.*/skills/zerospace-secrets$"},
+        "files": {"required": ["scripts/zerospace-secrets"], "maxProperties": 1}
+      }},
+      "data_skill": {"$ref": "#/$defs/projectLauncher", "properties": {
+        "destination": {"pattern": "^/.*/skills/zerospace-data$"},
+        "files": {"required": ["scripts/zerospace-data"], "maxProperties": 1}
+      }},
+      "browser_skill": {"$ref": "#/$defs/projectLauncher", "properties": {
+        "destination": {"pattern": "^/.*/skills/zerospace-browser$"},
+        "files": {"required": ["scripts/zerospace-browser","bin/agent-browser","LICENSE","scripts/clipboard.mjs"], "maxProperties": 4}
+      }}
     }
-  ],
-  "dependentRequired": {
-    "automation_skill": ["skill", "messaging_skill", "channel_skill", "planner_skill"],
-    "mail_skill": ["skill", "messaging_skill", "channel_skill", "planner_skill", "automation_skill"]
+  },
+  "else": {
+    "allOf": [
+      {
+        "oneOf": [
+          {
+            "not": {
+              "anyOf": [
+                {"required": ["skill"]},
+                {"required": ["messaging_skill"]},
+                {"required": ["channel_skill"]},
+                {"required": ["planner_skill"]}
+              ]
+            }
+          },
+          {
+            "required": ["skill"],
+            "properties": {"skill": {"$ref": "#/$defs/legacyTaskSkill"}},
+            "not": {"anyOf": [{"required": ["messaging_skill"]}, {"required": ["channel_skill"]}, {"required": ["planner_skill"]}]}
+          },
+          {
+            "required": ["skill", "messaging_skill"],
+            "properties": {
+              "skill": {"$ref": "#/$defs/taskSkill"},
+              "messaging_skill": {"$ref": "#/$defs/messagingSkill"}
+            },
+            "not": {"anyOf": [{"required": ["channel_skill"]}, {"required": ["planner_skill"]}]}
+          },
+          {
+            "required": ["skill", "messaging_skill", "channel_skill"],
+            "properties": {
+              "skill": {"$ref": "#/$defs/taskSkill"},
+              "messaging_skill": {"$ref": "#/$defs/messagingSkill"},
+              "channel_skill": {"$ref": "#/$defs/channelSkill"}
+            },
+            "not": {"required": ["planner_skill"]}
+          },
+          {
+            "required": ["skill", "messaging_skill", "channel_skill", "planner_skill"],
+            "properties": {
+              "skill": {"$ref": "#/$defs/taskSkill"},
+              "messaging_skill": {"$ref": "#/$defs/messagingSkill"},
+              "channel_skill": {"$ref": "#/$defs/channelSkill"},
+              "planner_skill": {"$ref": "#/$defs/plannerSkill"}
+            }
+          }
+        ]
+      }
+    ],
+    "dependentRequired": {
+      "automation_skill": ["skill", "messaging_skill", "channel_skill", "planner_skill"],
+      "mail_skill": ["skill", "messaging_skill", "channel_skill", "planner_skill", "automation_skill"]
+    },
+    "properties": {
+      "automation_skill": {"$ref": "#/$defs/automationSkill"},
+      "mail_skill": {"$ref": "#/$defs/mailSkill"},
+      "skill": {
+        "oneOf": [
+          {"$ref": "#/$defs/taskSkill"},
+          {"$ref": "#/$defs/legacyTaskSkill"}
+        ]
+      },
+      "messaging_skill": {
+        "$ref": "#/$defs/messagingSkill"
+      },
+      "channel_skill": {
+        "$ref": "#/$defs/channelSkill"
+      },
+      "planner_skill": {
+        "$ref": "#/$defs/plannerSkill"
+      }
+    }
   },
   "properties": {
-    "automation_skill": {"$ref": "#/$defs/automationSkill"},
-    "mail_skill": {"$ref": "#/$defs/mailSkill"},
-    "skill": {
-      "oneOf": [
-        {"$ref": "#/$defs/taskSkill"},
-        {"$ref": "#/$defs/legacyTaskSkill"}
-      ]
-    },
-    "messaging_skill": {
-      "$ref": "#/$defs/messagingSkill"
-    },
-    "channel_skill": {
-      "$ref": "#/$defs/channelSkill"
-    },
-    "planner_skill": {
-      "$ref": "#/$defs/plannerSkill"
-    },
     "schema_version": {
       "const": 1
     },
@@ -281,6 +343,15 @@
     }
   },
   "$defs": {
+    "projectLauncher": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["destination", "files"],
+      "properties": {
+        "destination": {"type": "string"},
+        "files": {"type": "object", "additionalProperties": {"$ref": "#/$defs/sha"}}
+      }
+    },
     "taskSkill": {
       "type": "object",
       "additionalProperties": false,

@@ -91,7 +91,13 @@ record_early_failure() {
   [ ! -L "$path" ] || return 0
   if [ -e "$path" ]; then
     [ -f "$path" ] && [ "$(/usr/bin/stat -f '%u:%Lp' "$path")" = "$(/usr/bin/id -u):600" ] || return 0
-    [ "$(/usr/bin/plutil -extract attempt raw -o - "$path" 2>/dev/null)" != "$ZEROSPACE_UPDATE_ATTEMPT" ] || return 0
+    # The detached worker records admission before exec. Only its nonterminal
+    # progress may be superseded; never mask a verified installer result.
+    if [ "$(/usr/bin/plutil -extract attempt raw -o - "$path" 2>/dev/null)" = "$ZEROSPACE_UPDATE_ATTEMPT" ]; then
+      [ "$(/usr/bin/plutil -extract result raw -o - "$path" 2>/dev/null)" = in_progress ] || return 0
+    elif [ "${ZEROSPACE_UPDATE_SINGLE_ATTEMPT:-}" = 1 ]; then
+      return 0
+    fi
   fi
   case "$rc" in
     10) reason=unsupported_platform ;; 11) reason=manifest_invalid ;; 12) reason=asset_missing ;;
@@ -364,7 +370,7 @@ else
   fi
   python=$seed_dir/bin/python3.13
   [ -x "$python" ] || { echo "python_invalid" >&2; exit 20; }
-  [ "$("$python" -B -I -s -E --version 2>&1)" = "Python 3.13.15" ] || { echo "python_invalid" >&2; exit 20; }
+  [ "$("$python" -B -X pycache_prefix=/dev/null -I -s -E --version 2>&1)" = "Python 3.13.15" ] || { echo "python_invalid" >&2; exit 20; }
 fi
 [ -f "$python" ] && [ -x "$python" ] || { echo "python_invalid" >&2; exit 20; }
 
@@ -380,15 +386,15 @@ set --
 [ -z "$providers" ] || set -- --providers "$providers"
 if [ "$test_mode" = 1 ]; then
   if [ -n "$gui" ]; then
-    ZEROSPACE_INSTALL_GUI=1 "$python" -B -I -s -E "$installer" "$operation" --source "$source_dir" --root "$root" --expected-manifest-sha256 "$expected" --manifest-snapshot "$snapshot" ${repair_skills:+"$repair_skills"} ${replace_host:+"$replace_host"} ${human:+"$human"} ${audio_locale:+--audio-locale "$audio_locale"} "$@" &
+    ZEROSPACE_INSTALL_GUI=1 "$python" -B -X pycache_prefix=/dev/null -I -s -E "$installer" "$operation" --source "$source_dir" --root "$root" --expected-manifest-sha256 "$expected" --manifest-snapshot "$snapshot" ${repair_skills:+"$repair_skills"} ${replace_host:+"$replace_host"} ${human:+"$human"} ${audio_locale:+--audio-locale "$audio_locale"} "$@" &
   else
-    "$python" -B -I -s -E "$installer" "$operation" --source "$source_dir" --root "$root" --expected-manifest-sha256 "$expected" --manifest-snapshot "$snapshot" ${repair_skills:+"$repair_skills"} ${replace_host:+"$replace_host"} ${human:+"$human"} ${audio_locale:+--audio-locale "$audio_locale"} "$@" &
+    "$python" -B -X pycache_prefix=/dev/null -I -s -E "$installer" "$operation" --source "$source_dir" --root "$root" --expected-manifest-sha256 "$expected" --manifest-snapshot "$snapshot" ${repair_skills:+"$repair_skills"} ${replace_host:+"$replace_host"} ${human:+"$human"} ${audio_locale:+--audio-locale "$audio_locale"} "$@" &
   fi
 else
   if [ -n "$gui" ]; then
-    ZEROSPACE_INSTALL_GUI=1 "$python" -B -I -s -E "$installer" "$operation" --source "$source_dir" --expected-manifest-sha256 "$expected" --manifest-snapshot "$snapshot" ${repair_skills:+"$repair_skills"} ${replace_host:+"$replace_host"} ${human:+"$human"} ${audio_locale:+--audio-locale "$audio_locale"} "$@" &
+    ZEROSPACE_INSTALL_GUI=1 "$python" -B -X pycache_prefix=/dev/null -I -s -E "$installer" "$operation" --source "$source_dir" --expected-manifest-sha256 "$expected" --manifest-snapshot "$snapshot" ${repair_skills:+"$repair_skills"} ${replace_host:+"$replace_host"} ${human:+"$human"} ${audio_locale:+--audio-locale "$audio_locale"} "$@" &
   else
-    "$python" -B -I -s -E "$installer" "$operation" --source "$source_dir" --expected-manifest-sha256 "$expected" --manifest-snapshot "$snapshot" ${repair_skills:+"$repair_skills"} ${replace_host:+"$replace_host"} ${human:+"$human"} ${audio_locale:+--audio-locale "$audio_locale"} "$@" &
+    "$python" -B -X pycache_prefix=/dev/null -I -s -E "$installer" "$operation" --source "$source_dir" --expected-manifest-sha256 "$expected" --manifest-snapshot "$snapshot" ${repair_skills:+"$repair_skills"} ${replace_host:+"$replace_host"} ${human:+"$human"} ${audio_locale:+--audio-locale "$audio_locale"} "$@" &
   fi
 fi
 seed_pid=$!

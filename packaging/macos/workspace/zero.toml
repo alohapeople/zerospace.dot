@@ -5,7 +5,7 @@
 
 [zero]
 thread_id = ""
-model = "gpt-6.1-terra"
-reasoning = "medium"
+model = "gpt-6.2-sol"
+reasoning = "low"
 sandbox = "danger-full-access"
 approval_policy = "never"

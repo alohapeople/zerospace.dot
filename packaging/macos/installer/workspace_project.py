@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -25,12 +26,24 @@ import uuid
 R96_DIRECTORIES = ("Inbox", "Outbox", "Tasks", "Artifacts", ".agents", ".agents/skills")  # what installations before the directory list was recorded already have
 DIRECTORIES = (*R96_DIRECTORIES, "Worktrees")  # a directory added here is created once in existing projects, never again
 ONBOARDING = ".onboarding.md"
-TECHNICAL_GUIDES = (ONBOARDING, ".memory-import.md", ".create-zero-space.md", ".daily-review.md")
+TECHNICAL_GUIDES = (ONBOARDING, ".memory-import.md", ".create-zero-space.md", ".daily-review.md", ".zerospace-intelligence.md")
 MORNING_BRIEFING = ".morning-briefing.md"
-COMMON = ".instructions.md"
-TEMPLATES = (COMMON, *TECHNICAL_GUIDES, MORNING_BRIEFING)
-ROLE_TEMPLATES = (".zero.md", ".task-role.md")
+ZERO_GUIDE = ".zero.md"
+ROLE_TEMPLATES = (ZERO_GUIDE, ".zero-workers.md", ".zero-routine.md", ".dot", ".dot-workers.md")
+TEMPLATES = (*TECHNICAL_GUIDES, MORNING_BRIEFING, *ROLE_TEMPLATES)
 LANGUAGE_LINE = "The user's language is [{code}]."
+# Last package without per-document baselines. Never assume an unknown copy is pristine.
+LEGACY_REVISIONS = {
+    ".zero.md": "f3f47273d836482ad66fdaaab10ff61411b40dcb7346c7f80f995820a8ff5261",
+    ".zero-workers.md": "f2295109ceb2a0a94b9a33d6b7fb0505708da14ff44795bf4c4a5d66e2a39822",
+    ".dot": "39d4c6f1a7be72723d388b9edebba934aff9a0d7231f53756c2d128e7d668025",
+    ".dot-workers.md": "e2d2303a924e131271900034d5a06aa685c43bb6c271672cfec9c1d1e1d734d3",
+    ".onboarding.md": "2a66b05bb0abc2fba1e7edba5d83716d04acb9f57b90628533c5722d68bf6a16",
+    ".create-zero-space.md": "c74efac4b4e1c45cdf8c205dfa2a1f61cf15f7348f2ad1351302bbbdcc2edec4",
+    ".morning-briefing.md": "2758e9e3b1bc222d0bf48796d78f21dd21b127ffef8f1379cc9a748eba7e69c3",
+    ".daily-review.md": "d9cd2e993445bf82fcfef0ac3a16603c808e118332e9c3775631d5582bd44d12",
+    ".memory-import.md": "999b92747f3ffe3ca750dc20449835cba9b7766c2cba2272537ea9d158110095",
+}
 LOCK_WAIT = 120.0
 CALL_WAIT = 40.0
 TURN_WAIT = 180.0
@@ -206,6 +219,20 @@ def _link_project_skill(workspace, resources, name):
             raise Pending("workspace_skill_conflict") from None
 
 
+def _retire_task_to_skill_link(workspace, resources):
+    """Unlink only the stale project link that this installer used to publish."""
+    bundled = Path(resources) / "skills"
+    retired = bundled / "zerospace-task-to-skill"
+    if not (bundled / "zerospace-routines/SKILL.md").is_file() or (retired / "SKILL.md").is_file():
+        return
+    parent = workspace / ".agents" / "skills"
+    _safe_directory(parent.parent)
+    _safe_directory(parent)
+    target = parent / retired.name
+    if target.is_symlink() and os.readlink(target) == str(retired.absolute()):
+        target.unlink(missing_ok=True)
+
+
 def _language(root, requested, recorded=None):
     """(code, None) from the selection of this operation, else the persisted one; (None, reason) when there is none.
     The audio language selection is the conversation language by decision of the CEO; nothing is inferred or defaulted."""
@@ -239,7 +266,7 @@ def _desired(resources, language, names=TEMPLATES):
             raise Pending("workspace_templates_missing") from None
         if (text or name not in TECHNICAL_GUIDES) and not text.endswith("\n"):
             text += "\n"
-        if name == COMMON:
+        if name == ZERO_GUIDE:
             text += LANGUAGE_LINE.format(code=language) + "\n"
         desired[name] = text.encode("utf-8")
     return desired
@@ -267,11 +294,9 @@ def _write_file(path, data, mode, *, exclusive=False):
             os.unlink(temporary)
 
 
-def _sync_instructions(root, workspace, resources, language, *, initial=False, before_write=None):
-    """Seed the user's briefing once and back up system instructions before replacing them."""
-    names = (*TEMPLATES, *ROLE_TEMPLATES)
-    if not initial:
-        names = tuple(name for name in names if name != MORNING_BRIEFING)
+def _sync_instructions(root, workspace, resources, language, *, initial=False, before_write=None, record=None):
+    """Update pristine workspace copies, preserving local revisions."""
+    names = TEMPLATES
     current = {}
     for name in names:
         path = workspace / name
@@ -281,10 +306,24 @@ def _sync_instructions(root, workspace, resources, language, *, initial=False, b
             raise Pending("workspace_conflict")
         current[name] = path.read_bytes() if path.exists() else None
     desired = _desired(resources, language, names)
-    changed = [name for name in names if current[name] != desired[name]
-               and (name != MORNING_BRIEFING or current[name] is None)]
-    if not changed:
-        return {"changed": [], "backup": None}
+    previous = record.get("template_revisions") if record else None
+    revisions = {name: hashlib.sha256(data).hexdigest() for name, data in desired.items()}
+    changed, local = [], {}
+    for name, data in current.items():
+        if data == desired[name]:
+            continue
+        if data is None:
+            if initial or name != MORNING_BRIEFING:
+                changed.append(name)
+            continue
+        original = data
+        if previous is None and name == ZERO_GUIDE:
+            suffix = (LANGUAGE_LINE.format(code=(record or {}).get("language") or language) + "\n").encode()
+            original = data.removesuffix(suffix)
+        if hashlib.sha256(original).hexdigest() == (previous or LEGACY_REVISIONS).get(name):
+            changed.append(name)
+        else:
+            local[name] = hashlib.sha256(data).hexdigest()
     backup = None
     replaced = [name for name in changed if current[name] is not None]
     try:
@@ -306,7 +345,7 @@ def _sync_instructions(root, workspace, resources, language, *, initial=False, b
                     raise OSError("backup_unverified")
     except OSError:
         raise Pending("instructions_backup_failed") from None
-    if before_write:
+    if changed and before_write:
         before_write(changed)  # the reload requirement is durable before the first document changes
     done = []
     try:
@@ -316,11 +355,20 @@ def _sync_instructions(root, workspace, resources, language, *, initial=False, b
                 if not _write_file(path, desired[name], 0o644, exclusive=True):
                     continue
             else:
-                _write_file(path, desired[name], path.stat().st_mode & 0o777 if path.exists() else 0o644)
+                if path.is_symlink() or not path.is_file() or path.read_bytes() != current[name]:
+                    local[name] = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() and not path.is_symlink() else None
+                    continue
+                _write_file(path, desired[name], path.stat().st_mode & 0o777)
             done.append(name)
     except OSError:
         raise Pending("instructions_incomplete") from None
-    return {"changed": changed, "backup": str(backup) if backup else None}
+    if record is not None and previous != revisions:
+        record["template_revisions"] = revisions
+        _save(root, record)
+    result = {"changed": done, "backup": str(backup) if backup else None}
+    if local:
+        result["local_revisions"] = local
+    return result
 
 
 def _runtime_path(root):
@@ -364,7 +412,9 @@ class CodexRPC:
             from zerospace_codex.active_app import ActiveAppError, resolve_channel_app, verify_inspector
         deadline = self.deadline if self.deadline is not None else time.monotonic() + 60
         try:
-            self.context = resolve_channel_app(self.profile, deadline=min(deadline, time.monotonic() + 10))
+            # Discovery enforces its own cold-start ceiling as well as this
+            # caller's deadline. A second 10s cap starved verified reloads.
+            self.context = resolve_channel_app(self.profile, deadline=deadline)
             self.process = subprocess.Popen([str(self.context.server.executable), "app-server"], env=self.environment,
                                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                             start_new_session=True)
@@ -598,6 +648,8 @@ def agent_settings(root, resources, *, store=None, record=None):
             tables[role]["thread_id"], dirty = thread_id, True
     if dirty:
         _write_agents(path, tables)
+    if record is not None:
+        _save(root, record)
     return tables
 
 
@@ -866,8 +918,13 @@ def prepare(root, workspace, resources, *, test, rpc=None, control=None, lease_r
                     record["structure_created"] = True
                     record["directories"] = list(DIRECTORIES)
                     _save(root, record)
-                for name in ("zerospace-task-to-skill", "zerospace-memory", "zerospace-relay", "zerospace-antigravity", "zerospace-ollama"):
+                from .skills import SPECS, WORKSPACE_SKILLS
+                for name in WORKSPACE_SKILLS:
                     _link_project_skill(workspace, resources, name)
+                # Link only the current package inventory, never arbitrary folders.
+                for spec in SPECS:
+                    _link_project_skill(workspace, Path(root) / "app", spec.name)
+                _retire_task_to_skill_link(workspace, resources)
                 def mark_reload(changed):
                     if existing_thread and not record["test"]:
                         record.update(reload_pending=True)  # durable before the first document changes; cleared only when a new session is shown
@@ -875,7 +932,7 @@ def prepare(root, workspace, resources, *, test, rpc=None, control=None, lease_r
 
                 native_setup = record.get("native_setup")
                 initial = not existing_thread and not record.get("instructions_created") and (not legacy or native_setup)
-                changes = _sync_instructions(root, workspace, resources, language, initial=initial, before_write=mark_reload)
+                changes = _sync_instructions(root, workspace, resources, language, initial=initial, before_write=mark_reload, record=record)
                 if not record.get("instructions_created") or record.get("language") != language:
                     record.update(instructions_created=True, language=language)
                     _save(root, record)
@@ -946,7 +1003,7 @@ def refresh_templates(root, workspace, resources):
             _safe_directory(workspace)
             stamp = time.strftime("%Y%m%dT%H%M%S")
             backup = _state(root) / "template-backups" / stamp
-            for name in (*TEMPLATES, *ROLE_TEMPLATES):
+            for name in TEMPLATES:
                 if name == MORNING_BRIEFING:
                     continue
                 current, packaged = workspace / name, Path(resources) / name
@@ -979,6 +1036,53 @@ def restore(root, workspace, *, control=None):
             return {"status": "RESTORED", **{k: v for k, v in result.items() if k in {"superseded", "service_flags_changed_meanwhile"}}}
     except (Pending, OSError) as exc:
         return {"status": "PENDING", "reason": _reason(exc)}
+
+
+def _registered_thread_archived(codex, record):
+    """Prove the state of this installation's exact Zero, including after a lost archive acknowledgement."""
+    deadline = time.monotonic() + CALL_WAIT
+    try:
+        owner = {"id": record["thread_id"], "cwd": record["workspace_root"], "projectId": record["project_id"]}
+        if any(not isinstance(value, str) or not value.strip() for value in owner.values()):
+            raise ValueError
+        thread = codex.call("thread/read", {"threadId": owner["id"], "includeTurns": False}, deadline=deadline)["thread"]
+        if not isinstance(thread, dict) or any(thread.get(key) != value for key, value in owner.items()):
+            raise ValueError
+        found = None
+        # A match is provisional until both lists end. Share one time budget, not a page limit.
+        for archived in (True, False):
+            args = {"projectId": owner["projectId"], "cwd": owner["cwd"], "archived": archived, "limit": 100}
+            seen = set()
+            while time.monotonic() < deadline:
+                page = codex.call("thread/list", dict(args), deadline=deadline)
+                if not isinstance(page, dict) or not isinstance(page.get("data"), list):
+                    raise ValueError
+                for row in page["data"]:
+                    if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"].strip():
+                        raise ValueError
+                    if row["id"] != owner["id"]:
+                        continue
+                    if (found is not None or any(row.get(key, value) != value for key, value in owner.items())
+                            or row.get("archived", archived) is not archived or thread.get("archived", archived) is not archived):
+                        raise ValueError
+                    found = archived
+                cursor = page.get("nextCursor")
+                if cursor is None:
+                    break
+                if not isinstance(cursor, str) or not cursor.strip() or cursor in seen:
+                    raise ValueError
+                seen.add(cursor)
+                args["cursor"] = cursor
+            else:
+                raise TimeoutError
+    except (Pending, OSError, KeyError, TypeError, ValueError):
+        found = None  # Never use a partial match, even on a retry.
+    # RPC may return a buffered final page or signal Uncertain at the deadline.
+    if time.monotonic() >= deadline:
+        raise Pending("archive_history_search_limit")
+    if found is None:
+        raise Pending("identity_unconfirmed")  # absence is not evidence that the thread is active
+    return found
 
 
 def retire_installation(root, *, rpc=None, control=None):
@@ -1018,14 +1122,12 @@ def retire_installation(root, *, rpc=None, control=None):
                     if record["project_id"] and record["project_id"] not in [p["id"] for p in codex.call("project/list", {})["data"]]:
                         record["project_deleted"] = True  # the user already removed it
                     if record["thread_id"] and not record.get("thread_archived"):
-                        thread = codex.call("thread/read", {"threadId": record["thread_id"], "includeTurns": False})["thread"]
-                        if thread.get("cwd") != record["workspace_root"] or thread.get("projectId") != record["project_id"]:
-                            raise Pending("identity_unconfirmed")  # not the conversation this installation registered
-                        if record["pinned"]:
-                            codex.call("thread/section/move", {"threadId": record["thread_id"], "sectionId": None})
-                            record["pinned"] = False
-                            _save(root, record)
-                        codex.call("thread/archive", {"threadId": record["thread_id"]})
+                        if not _registered_thread_archived(codex, record):
+                            if record["pinned"]:
+                                codex.call("thread/section/move", {"threadId": record["thread_id"], "sectionId": None})
+                                record["pinned"] = False
+                                _save(root, record)
+                            codex.call("thread/archive", {"threadId": record["thread_id"]})
                         record["thread_archived"] = True
                         _save(root, record)
                     if record["project_id"] and not record.get("project_deleted"):

@@ -19,12 +19,13 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from .errors import InstallerError, fail
-from .metadata import atomic_write_json, canonical_json, sha256_file, tree_digest
+from .metadata import matches_component_tree, atomic_write_json, canonical_json, read_metadata, read_metadata_file, sha256_file, tree_digest
 from . import skills
 
 
 FaultHook = Callable[[str], None]
 LABEL_SETTLE_TIMEOUT_SECONDS = 10.0
+NATIVE_COLD_START_SECONDS = 90.0  # observed R237/R240 recovery; never a stop/inspection budget
 NATIVE_STOP_TIMEOUT_SECONDS = 20.0
 NATIVE_GROUP_STOP_SECONDS = 60.0  # above the supervisor's own 45 s stop budget, so a slow child is not cut off
 NATIVE_JOURNAL_FIELDS = {"transaction_id", "target_release_id", "old_present", "previously_running_labels",
@@ -200,7 +201,8 @@ def _verify_removed_entry(row: dict, path: Path) -> None:
         if (info.st_uid != os.getuid() or any(p.is_symlink() for p in (path, *path.parents))
                 or (row["kind"] == "directory" and not stat.S_ISDIR(info.st_mode))
                 or (row["kind"] == "file" and (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600))
-                or (tree_digest(path) if row["kind"] == "directory" else sha256_file(path)) != row["sha256"]):
+                or (not matches_component_tree(path, row["role"], row["sha256"]) if row["kind"] == "directory"
+                    else sha256_file(path) != row["sha256"])):
             raise ValueError("changed_removal_entry")
     except (OSError, ValueError):
         fail("UNINSTALL_INCOMPLETE", component=row["role"], phase="verify")
@@ -422,7 +424,8 @@ def _gateway_maintenance_locked(root, operation, transaction_id, *, home=None, r
     import urllib.error
     import tomllib
     from .app_host import lifetime_module
-    LABEL = 'com.alohapeople.zerospace.model-gateway'
+    from zerospace_models import registration
+    LABEL = registration.LABEL
     def read(path):
         try:
             return lifetime_module()._private_json(path)
@@ -455,7 +458,7 @@ def _gateway_maintenance_locked(root, operation, transaction_id, *, home=None, r
     directory = (Path(os.environ['ZEROSPACE_TEST_LAUNCH_AGENTS_DIR']) if os.environ.get('ZEROSPACE_INSTALL_TEST_MODE') == '1' and os.environ.get('ZEROSPACE_TEST_LAUNCH_AGENTS_DIR') else home / 'Library/LaunchAgents')
     plist = directory / (LABEL + '.plist')
     target = f'gui/{os.getuid()}/{LABEL}'
-    port = read(runtime / 'launch.json').get('port', 19490)
+    port = registration.launch_port(runtime)
     if operation == "preflight":
         status = health(runtime, port, "/health") if enabled(root) and plist.exists() else None
         if status and (status.get("active_sessions", 0) or status.get("active_relays", 0)):
@@ -473,18 +476,17 @@ def _gateway_maintenance_locked(root, operation, transaction_id, *, home=None, r
                 return None
             raise RuntimeError('gateway_exit_unconfirmed') from None
     def call(arguments):
-        return runner(['/bin/launchctl', *arguments], stdin=subprocess.DEVNULL, capture_output=True, timeout=budget(30) if budget else 30, check=False)
+        return runner(['/bin/launchctl', *arguments], stdin=subprocess.DEVNULL, capture_output=True,
+                      timeout=budget(30) if budget else 30, check=False, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
+    def installed_form():
+        return registration.read_agent(root, home, plist)[0]
     def job_pid():
-        result = call(['print', target])
-        if result.returncode:
-            error = getattr(result, 'stderr', b'')
-            if result.returncode == 113 or b'Could not find service' in (error.encode() if isinstance(error, str) else error):
-                return None
-            raise RuntimeError('gateway_job_unavailable')
-        output = getattr(result, 'stdout', b'')
-        output = output.decode() if isinstance(output, bytes) else output
-        match = re.search(r'^\s*pid\s*=\s*(\d+)\s*$', output, re.M)
-        return int(match[1]) if match else 0
+        form = installed_form()
+        arguments = registration.spec(root, home, form)['ProgramArguments'] if form else None
+        job = registration.read_job(call(['print', target]), plist=plist, arguments=arguments)
+        if job is not None and not form:
+            raise RuntimeError('gateway_identity_unavailable')
+        return None if job is None else job.pid
     def owned(pid):
         value = observed(pid) if pid and pid > 1 else None
         if (not value or value.get('uid') != os.getuid()
@@ -524,18 +526,35 @@ def _gateway_maintenance_locked(root, operation, transaction_id, *, home=None, r
             raise RuntimeError('gateway_identity_changed')
         else:
             if not enabled(root):
+                if job_pid() is not None:
+                    raise RuntimeError('gateway_identity_changed')
                 marker.unlink(missing_ok=True)
                 return {'status': 'disabled'}
-            if job_pid() is None:
+            form = installed_form()
+            if form is None and job_pid() is None:
+                marker.unlink(missing_ok=True)
+                return {'status': 'inactive'}  # Rollback can restore an absent pre-upgrade registration.
+            if form is None or (form == 'native') != (registration.preferred_form(root) == 'native'):
+                raise RuntimeError('gateway_registration_mismatch')
+            pid = job_pid()
+            if not pid and registration.disabled(call(['print-disabled', f'gui/{os.getuid()}'])):
+                marker.unlink(missing_ok=True)
+                return {'status': 'disabled_by_system'}  # Never start an opted-out agent as a fallback.
+            if pid is None:
                 if call(['bootstrap', f'gui/{os.getuid()}', str(plist)]).returncode:
-                    raise RuntimeError('gateway_resume_failed')
-            call(['kickstart', target])
+                    # A failed tool receipt does not prove the job failed to load.
+                    raise RuntimeError('gateway_resume_unconfirmed' if job_pid() is not None else 'gateway_resume_failed')
+            if form != 'native':
+                call(['kickstart', target])
             deadline = clock() + (budget(30) if budget else 30)
             while not ready():
                 if clock() >= deadline:
                     raise RuntimeError('gateway_health_failed')
                 sleep(.05)
-            owned(job_pid())
+            running = job_pid()
+            owned(running)
+            if _gateway_runtime_pid(runtime, registration) != running:
+                raise RuntimeError('gateway_identity_unavailable')
             response = health(runtime, port, '/admin/resume', method='POST')
             if not response or response.get('status') != 'accepting' or not ready():
                 raise RuntimeError('gateway_resume_failed')
@@ -562,7 +581,7 @@ def _gateway_maintenance_locked(root, operation, transaction_id, *, home=None, r
             # A candidate started and failed its readiness check. Its verified job
             # also has to leave before the previous executable can be restored.
             identity = owned(active_pid)
-            if int((runtime / 'bridge.pid').read_text().strip()) != active_pid:
+            if _gateway_runtime_pid(runtime, registration) != active_pid:
                 raise RuntimeError('gateway_identity_changed')
             record = {**record, 'identity': identity}
             save(marker, record)
@@ -571,13 +590,12 @@ def _gateway_maintenance_locked(root, operation, transaction_id, *, home=None, r
             raise RuntimeError('gateway_identity_changed')
     elif operation == 'resume':
         return {'status': 'unchanged'}
-    elif not enabled(root) or not plist.exists() or job_pid() is None:
+    elif job_pid() is None:
         return {'status': 'inactive'}
     else:
-        try:
-            pid = int((runtime / 'bridge.pid').read_text().strip())
-        except (OSError, ValueError):
-            pid = None
+        if not enabled(root):
+            raise RuntimeError('gateway_live_while_disabled')
+        pid = _gateway_runtime_pid(runtime, registration)
         identity = owned(pid) if isinstance(pid, int) and pid > 1 else None
         if identity is None or job_pid() != pid:
             raise RuntimeError('gateway_identity_unavailable')
@@ -605,6 +623,14 @@ def _gateway_maintenance_locked(root, operation, transaction_id, *, home=None, r
     except BaseException:
         resume(record)
         raise
+
+
+def _gateway_runtime_pid(runtime, registration):
+    try:
+        value = registration.private_file(runtime / 'bridge.pid', 64).decode('ascii').strip()
+        return int(value) if re.fullmatch(r'[0-9]+', value) and int(value) > 1 else None
+    except (OSError, ValueError, registration.RegistrationError):
+        return None
 
 
 
@@ -676,7 +702,8 @@ class Transaction:
             receipt_hashes = payload["predecessor_receipt_sha256"]
             if receipt_hashes != {row["role"]:row["sha256"] for row in payload["removed_entries"] if row["role"] in {"installed_metadata", "native_receipt"}}:
                 raise ValueError()
-            steps = {"PREPARED", "STOPPED", "COMMIT_PAYLOAD_FROZEN", "COMMITTED", "ROLLED_BACK", "RESUMED"}
+            steps = {"PREPARED", "STOPPED", "COMMIT_PAYLOAD_FROZEN", "COMMITTED", "ROLLED_BACK", "RESUMED",
+                     "RETIREMENT_STARTED", "RETIREMENT_RECORDED"}
             steps |= {prefix + role for role in roles for prefix in ("INTENT_REMOVE_", "REMOVE_", "INTENT_RESTORE_", "RESTORE_", "CLEANED_")}
             actual = payload["completed_steps"]
             if (not isinstance(actual, list) or len(actual) > 128 or any(not isinstance(step, str) for step in actual)
@@ -907,6 +934,8 @@ class Transaction:
             fail("RESIDUE_CONFLICT", component="backup", phase="cleanup")
 
     def _cleanup_removal(self) -> None:
+        from .cli import _reconcile_retirement
+        _reconcile_retirement(self, committed=True)
         inventory = None
         if len(self.payload["retired_backups"]) != len(self.payload["removed_entries"]):
             inventory = self._prepare_cleanup_inventory()
@@ -973,6 +1002,7 @@ class Transaction:
         if "ROLLED_BACK" not in self.payload["completed_steps"]: self._record("ROLLED_BACK")
 
     def _recover_removal(self, *, list_running, list_present, stop_label, start_label) -> None:
+        from .cli import _reconcile_retirement
         from .app_host import require_replaceable_tree_idle, retire_start_permit
         if current_lock(self.parent, mode="EX") is None or list_present is None:
             fail("NATIVE_OWNER_UNCERTAIN", component="lock", phase="recovery")
@@ -988,6 +1018,7 @@ class Transaction:
             return
         if "ROLLED_BACK" in self.payload["completed_steps"]:
             self._verify_removal_predecessor()
+            _reconcile_retirement(self, committed=False)
             retire_start_permit(self.root, self.payload["operation_id"])
             self._resume_native(reason="rolled_back", expected=self.payload["previously_running_labels"],
                 list_running=list_running, list_present=list_present, stop_label=stop_label, start_label=start_label)
@@ -998,12 +1029,14 @@ class Transaction:
             require_replaceable_tree_idle(self.root, legacy=self.payload["removal_predecessor"]["kind"] == "prepared_over_legacy",
                 extra_roots=[Path(row["backup"]) for row in self.payload["removed_entries"] if row["kind"] == "directory"])
             self._restore_removal()
+        _reconcile_retirement(self, committed=False)
         retire_start_permit(self.root, self.payload["operation_id"])
         self._resume_native(reason="rolled_back", expected=self.payload["previously_running_labels"],
             list_running=list_running, list_present=list_present, stop_label=stop_label, start_label=start_label)
         self.journal.unlink(); _fsync_dir(self.parent)
 
-    def uninstall(self, predecessor: dict, rows: list[dict], *, managed_labels, list_running, list_present, stop_label, start_label) -> None:
+    def uninstall(self, predecessor: dict, rows: list[dict], *, managed_labels, list_running, list_present, stop_label, start_label, retire=None):
+        from .cli import _reconcile_retirement
         from .app_host import require_replaceable_tree_idle, native_bundle
         if self.payload.get("operation") != "native_uninstall" or current_lock(self.parent, mode="EX") is None:
             fail("NATIVE_OWNER_UNCERTAIN", component="lock", phase="removal")
@@ -1023,6 +1056,16 @@ class Transaction:
             with self._host_guard():
                 try:
                     if list_present(LABEL_SETTLE_TIMEOUT_SECONDS): fail("NATIVE_OWNER_UNCERTAIN", component="launchagents", phase="removal")
+                    if retire is not None:
+                        self._verify_removal_predecessor()
+                        try:
+                            require_replaceable_tree_idle(self.root, legacy=predecessor["kind"] == "prepared_over_legacy",
+                                allow_managed=True, extra_roots=[Path(row["destination"]) for row in rows if row["role"] == "APP"])
+                        except InstallerError as exc:
+                            if exc.code != "UPDATE_BLOCKED_TREE_IN_USE":
+                                raise
+                            fail("NATIVE_OWNER_UNCERTAIN", component="process", phase="removal")
+                    registrations = retire() if retire is not None else {}
                     require_replaceable_tree_idle(self.root, legacy=predecessor["kind"] == "prepared_over_legacy",
                         extra_roots=[Path(row["destination"]) for row in rows if row["role"] == "APP"])
                     self._verify_removal_predecessor()
@@ -1053,10 +1096,12 @@ class Transaction:
             if exc.code != "NATIVE_BUSY" or any(step.startswith("INTENT_REMOVE_") for step in self.payload["completed_steps"]): raise
             self._verify_removal_predecessor(); self._record("ROLLED_BACK"); failure = exc
         if failure is not None:
+            _reconcile_retirement(self, committed=False)
             self._resume_native(reason="rolled_back", expected=self.payload["previously_running_labels"],
                 list_running=list_running, list_present=list_present, stop_label=stop_label, start_label=start_label)
             self.journal.unlink(); _fsync_dir(self.parent)
             raise failure
+        return registrations
 
     @staticmethod
     def validate_native_journal(root: Path, journal: Path, payload: dict) -> None:
@@ -1136,8 +1181,8 @@ class Transaction:
             if (not set(payload["completed_steps"]).issubset(steps)
                     or preparation and {"NATIVE_PREPARED", "ROLLED_BACK"}.issubset(payload["completed_steps"])):
                 raise ValueError()
-            # Services, managed skills, keep-awake, host, receipt, audio selection and one retired Task destination.
-            max_external_files = len(managed) + len(skills.KNOWN_SPECS) + 5
+            # Services, managed skills, keep-awake, gateway, host, receipt, audio and retired Task.
+            max_external_files = len(managed) + len(skills.KNOWN_SPECS) + 6
             if not isinstance(payload["external_files"], list) or len(payload["external_files"]) > max_external_files:
                 raise ValueError()
             allowed_plists_directory = Path.home() / "Library/LaunchAgents"
@@ -1145,6 +1190,8 @@ class Transaction:
                 allowed_plists_directory = Path(os.environ["ZEROSPACE_TEST_LAUNCH_AGENTS_DIR"])
             allowed_plists = {allowed_plists_directory / (label + ".plist") for label in managed}
             allowed_plists.add(allowed_plists_directory / (keep_awake_label() + ".plist"))
+            from zerospace_models.registration import LABEL as GATEWAY_LABEL
+            allowed_plists.add(allowed_plists_directory / (GATEWAY_LABEL + '.plist'))
             bundle = native_bundle(root)
             for item in payload["external_files"]:
                 if set(item) != {"destination", "backup", "old_present"} or type(item["old_present"]) is not bool:
@@ -1372,6 +1419,9 @@ class Transaction:
                     self.logger.emit('services', 'exit_confirmed', label=label)
         if set(list_present(max(0.0, deadline-time.monotonic()))) & set(self.payload["managed_labels"]):
             fail("NATIVE_CLEANUP_UNCONFIRMED", component="launchagents", phase="stop")
+        if self.payload.get("operation") in {"product", "host_product"}:
+            from .app_host import recover_leased_runs, service_records
+            recover_leased_runs(self.root, service_records(self.root, None), stopped=True)
 
     def _resume_native(self, *, reason, expected, list_running, list_present, stop_label, start_label) -> None:
         from .app_host import start_permit, verify_installed_pair
@@ -1400,12 +1450,17 @@ class Transaction:
             # A failed Mail launch must not leave independent model hosts paused.
             if self.payload.get("operation") in {"product", "host_product"}:
                 Transaction._resume_paused_hosts(self)
-        if reason == "rolled_back" and self.payload.get("operation") == "product":
+        if reason == "rolled_back" and self._uses_retained_recovery():
             from .update_recovery import load
             from .update_checks import verify as verify_services
             if load(self.root).get("a") == self.transaction_id:
                 verify_services(self.root, self.transaction_id)
         self._record("RESUMED")
+
+    def _uses_retained_recovery(self) -> bool:
+        operation = self.payload.get("operation")
+        previous = self.payload.get("previous_pair") or {}
+        return operation == "product" or (operation == "host_product" and previous.get("launch_mode") == "native_wrapper_v1")
 
     def _activate_committed(self, *, verify, **services):
         try:
@@ -1420,7 +1475,7 @@ class Transaction:
         except Exception as error:
             if self.payload["previous_pair"] is None:
                 raise
-            if self.payload.get("operation") == "product":
+            if self._uses_retained_recovery():
                 from .update_recovery import compensate, load, save
                 self._begin_restore(error)
                 try:
@@ -1520,7 +1575,48 @@ class Transaction:
             self.fault(f"EFFECT_{step}")
         self._record(step)
 
+    def _published_skills(self) -> dict[Path, tuple[str, set[str]]]:
+        """Check candidate bytes before restoring app/bin; never infer ownership from a name."""
+        checked = {}
+        steps = set(self.payload["completed_steps"])
+        retained = None
+        for index, row in enumerate(self.payload.get("external_files", [])):
+            path, backup = Path(row["destination"]), Path(row["backup"])
+            if path.name not in skills.KNOWN_NAMES or not (
+                    {f"NEW_PLIST_{index}_MOVED", f"INTENT_NEW_PLIST_{index}_MOVED"} & steps):
+                continue
+            if row["old_present"] and not _present(backup):
+                fail("restore_failed", component="skill", phase="rollback", detail="required backup missing")
+            if not _present(path):
+                continue
+            try:
+                skills.safe_path(path)
+                digest = tree_digest(path)
+                if _present(backup) and tree_digest(backup) == digest:
+                    continue  # Already restored, or there is nothing to replace.
+                if not checked and self._uses_retained_recovery():
+                    from .update_recovery import load, retained as read_retained
+                    state = load(self.root)
+                    if state.get("b") == self.transaction_id:
+                        retained = read_retained(self.root, state)
+                if retained is None:
+                    owned = skills.check_published_launcher(path, self.root)
+                else:
+                    # Compensation B publishes the exact external copies retained by A.
+                    folder, record = retained
+                    name = f"external-{index}"
+                    if (record["external"][index] != {"destination": str(path), "name": name}
+                            or record["inventory"][name] != digest):
+                        raise ValueError()
+                    source = folder / name
+                    owned = {p.relative_to(source).as_posix() for p in source.rglob("*")}
+                checked[path] = digest, owned
+            except (InstallerError, OSError, KeyError, IndexError, ValueError):
+                fail("restore_failed", component="skill", phase="rollback", detail=f"skill_conflict:{path.name}")
+        return checked
+
     def _restore_files(self) -> None:
+        published = self._published_skills()
         steps = set(self.payload["completed_steps"])
         for name in ("app", "bin", "toolchain"):
             active = self.root / name
@@ -1544,45 +1640,133 @@ class Transaction:
             _copy_path(model_backup, model)
         elif "OLD_MODEL_MOVED" in steps and self.payload["old_present"].get("model", False):
             fail("restore_failed", component="model", phase="rollback", detail="required backup missing")
-        self._restore_external_files()
+        self._restore_external_files(published)
 
-    def _restore_external_files(self) -> None:
+    def _original_skill_present(self, destination: Path) -> bool:
+        """Only an exact previous installation can disprove an unconfirmed rename."""
+        if not self.payload["old_present"].get("metadata"):
+            return False
+        try:
+            previous = read_metadata_file(self.parent / f".installed-release.previous.{self.transaction_id}")
+            for spec in skills._generation_specs(skills.metadata_generation(previous)):
+                receipt = previous[spec.metadata_key]
+                if Path(receipt["destination"]) != destination:
+                    continue
+                source = self.root / "app" / spec.relative
+                skills.verify(receipt, spec, canonical=source, installed_root=self.root, allow_legacy=True)
+                return all((destination / name).is_symlink() == (source / name).is_symlink()
+                           for name in receipt["files"])
+        except (InstallerError, OSError):
+            return False
+        return False
+
+    def _restore_external_files(self, published: dict[Path, tuple[str, set[str]]] | None = None) -> None:
         steps = set(self.payload["completed_steps"])
         for index, item in reversed(list(enumerate(self.payload.get("external_files", [])))):
             destination = Path(item["destination"])
             backup = Path(item["backup"])
-            if f"NEW_PLIST_{index}_MOVED" in steps or f"INTENT_NEW_PLIST_{index}_MOVED" in steps:
+            moved = f"NEW_PLIST_{index}_MOVED" in steps or f"INTENT_NEW_PLIST_{index}_MOVED" in steps
+            if destination.name in skills.KNOWN_NAMES:
+                if not _present(backup):
+                    # The old rename may have taken effect before its confirmation was durable.
+                    if item["old_present"] and (moved or f"OLD_PLIST_{index}_MOVED" in steps or
+                            f"INTENT_OLD_PLIST_{index}_MOVED" in steps and not self._original_skill_present(destination)):
+                        fail("restore_failed", component="skill", phase="rollback", detail="required backup missing")
+                    if not moved:
+                        continue
+                skills.safe_path(destination)
+                skills.safe_path(backup)
+                if _present(destination):
+                    if _present(backup) and tree_digest(destination) == tree_digest(backup):
+                        continue
+                    if not published or destination not in published:
+                        fail("restore_failed", component="skill", phase="rollback", detail=f"skill_conflict:{destination.name}")
+                    digest, owned = published[destination]
+                    skills.discard_checked_copy(destination, owned, expected=digest)
+                if _present(backup):
+                    # copytree creates exclusively; never sweep a reappearing destination.
+                    shutil.copytree(backup, destination, symlinks=True)
+                    if tree_digest(destination) != tree_digest(backup):
+                        fail("restore_failed", component="skill", phase="rollback", detail=f"skill_conflict:{destination.name}")
+                continue
+            if moved:
                 _remove(destination)
             if backup.exists() or backup.is_symlink():
                 _copy_path(backup, destination)
             elif not item.get("old_present", False):
                 _remove(destination)
 
+    def _check_skill_backups(self, *, index: int | None = None, retained: Path | None = None,
+                             retired_launcher: Path | None = None) -> dict[Path, set[str]]:
+        """Check against the old receipt, not the candidate's reduced inventory."""
+        checked = {}
+        previous = None
+        for i, row in enumerate(self.payload["external_files"]):
+            target = Path(row["destination"])
+            if (index is not None and i != index) or target.name not in skills.KNOWN_NAMES:
+                continue
+            backup = retained / f"external-{i}" if retained else Path(row["backup"])
+            if not _present(backup):
+                continue
+            if "ROLLED_BACK" in self.payload["completed_steps"]:
+                # Rollback copied the actual directory, including any late edits.
+                # Do not discard the only copy of an intervening change.
+                if tree_digest(backup) != tree_digest(target):
+                    fail("restore_failed", component="skill", phase="cleanup", detail="skill_conflict")
+                checked[backup] = {p.relative_to(target).as_posix() for p in target.rglob("*")}
+                continue
+            if previous is None and self.payload["old_present"].get("metadata"):
+                path = (retained / "metadata.json" if retained else
+                        self.parent / f".installed-release.previous.{self.transaction_id}")
+                previous = read_metadata_file(path)
+            elif previous is None and self.payload.get("operation") == "product":
+                # Only a validated removal can vouch for a pre-existing skill on a reinstall.
+                from .app_host import latest_removal_receipt
+                paths = sorted(self.parent.glob(".ZeroSpace.uninstall-receipt.*.json"))
+                if paths:
+                    receipt, _ = latest_removal_receipt(self.root, paths)
+                    previous = skills.retired_metadata(self.root, receipt)
+            owned = (skills.check_moved_copy(backup, target, self.root, previous, retired_launcher=retired_launcher)
+                     if previous else None)
+            if owned is None:
+                fail("preflight_failed", component="skill", phase="transaction", detail=f"skill_conflict:{target.name}")
+            checked[backup] = owned
+        return checked
+
     def _cleanup(self, *, record: bool = False) -> None:
-        if (self.payload.get("operation") == "product" and self.payload.get("previous_pair")
+        durable = self._uses_retained_recovery()
+        if (durable and self.payload.get("previous_pair")
                 and "COMMITTED" in self.payload["completed_steps"]
                 and "ROLLED_BACK" not in self.payload["completed_steps"]):
             from .update_recovery import retain_previous
             retain_previous(self)
+        self._check_skill_backups()
         for name in ("app", "bin", "toolchain"):
             _remove(self._backup(name))
             if record:
                 self._record(f"CLEANED_{name.upper()}")
-        (self.parent / f".installed-release.previous.{self.transaction_id}").unlink(missing_ok=True)
-        if record:
-            self._record("CLEANED_METADATA")
         _remove(self.root / f"models/.model.previous.{self.transaction_id}")
         if record:
             self._record("CLEANED_MODEL")
         for index, item in enumerate(self.payload.get("external_files", [])):
-            _remove(Path(item["backup"]))
+            backup = Path(item["backup"])
+            checked = self._check_skill_backups(index=index)
+            if backup in checked:
+                skills.discard_checked_copy(backup, checked[backup])
+            elif Path(item["destination"]).name not in skills.KNOWN_NAMES:
+                _remove(backup)
+            elif _present(backup):
+                fail("restore_failed", component="skill", phase="cleanup", detail="skill_conflict")
             if record:
                 self._record(f"CLEANED_PLIST_{index}")
+        (self.parent / f".installed-release.previous.{self.transaction_id}").unlink(missing_ok=True)
+        if record:
+            self._record("CLEANED_METADATA")
         for index, value in enumerate(self.payload.get("temporary_paths", [])):
             _remove(Path(value))
             if record:
                 self._record(f"CLEANED_TEMP_{index}")
-        if self.payload.get("operation") == "product":
+        if durable:
             from .update_recovery import load, save
             state = load(self.root)
             if state.get("a") == self.transaction_id and state.get("obligation") == "resume_a":
@@ -1594,7 +1778,7 @@ class Transaction:
         # record. A crash after unlink must never leave resume_a without A.
         self.journal.unlink(missing_ok=True)
         _fsync_dir(self.parent)
-        if self.payload.get("operation") == "product":
+        if durable:
             from .update_recovery import prune
             prune(self.root)
 
@@ -1617,22 +1801,32 @@ class Transaction:
         if self.payload.get("operation"):
             from .app_host import job_role, SERVICE_START_ORDER
             start_order.sort(key=lambda label: SERVICE_START_ORDER.index(job_role(label)))
+        cold_deadline = None
         for label in start_order:
             if label in expected_set and label not in running:
+                if self.payload.get("operation"):
+                    if cold_deadline is None:
+                        cold_deadline = time.monotonic() + NATIVE_COLD_START_SECONDS
+                    elif time.monotonic() >= cold_deadline:
+                        fail("transaction_failed", component="launchagents", phase="resume", detail="activation_unconfirmed")
                 start_label(label)
                 # Native admission rejects another service's transient starting
                 # record. Do not bootstrap the next wrapper until this one is live.
-                deadline = time.monotonic() + LABEL_SETTLE_TIMEOUT_SECONDS
+                deadline = cold_deadline if cold_deadline is not None else time.monotonic() + LABEL_SETTLE_TIMEOUT_SECONDS
                 while label not in set(list_running()):
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         fail("transaction_failed" if self.payload.get("operation") else "restore_failed",
                              component="launchagents", phase="resume", detail="activation_unconfirmed")
                     time.sleep(min(0.1, remaining))
+                if cold_deadline is not None and time.monotonic() > cold_deadline:
+                    fail("transaction_failed", component="launchagents", phase="resume", detail="activation_unconfirmed")
         # bootstrap returning successfully does not yet prove running with a
         # live PID. Observe the existing running-job predicate until it settles;
         # never bootstrap again while waiting, and leave the journal on timeout.
-        deadline = time.monotonic() + LABEL_SETTLE_TIMEOUT_SECONDS
+        # Share one cold start budget across all siblings and the final check;
+        # never grant each label another 90 seconds or retry a bootstrap.
+        deadline = cold_deadline if cold_deadline is not None else time.monotonic() + LABEL_SETTLE_TIMEOUT_SECONDS
         def children_ready():
             from .supervisor import available, ready, HOST_LABEL
             if self.payload.get("operation") and any(label.endswith(HOST_LABEL) for label in expected_set) and available(self.root):
@@ -1650,12 +1844,33 @@ class Transaction:
                     fail("transaction_failed", component="launchagents", phase="resume", detail="activation_unconfirmed")
                 fail("restore_failed", component="launchagents", phase="recovery", detail="running label set mismatch")
             time.sleep(min(0.1, remaining))
+        if cold_deadline is not None and time.monotonic() > cold_deadline:
+            fail("transaction_failed", component="launchagents", phase="resume", detail="activation_unconfirmed")
 
     def _install_files(self, staged: Path, external_files, finalize_app) -> None:
         """The existing intents/moves, shared by legacy and native ordering."""
-        for index, (_, destination) in enumerate(external_files):
+        for index, (source, destination) in enumerate(external_files):
+            retired = None
+            if destination.name == 'com.alohapeople.zerospace.model-gateway.plist':
+                from zerospace_models import registration
+                old, _ = registration.read_agent(self.root, Path.home(), destination)
+                new, _ = registration.read_agent(self.root, Path.home(), source) if source is not None else (None, None)
+                if (old is None) != (not self.payload['external_files'][index]['old_present']) or (source is not None and new is None):
+                    fail('preflight_failed', component='model-gateway', phase='transaction', detail='agent_changed')
+            if source is None and destination.name == skills.LINKS.name:
+                previous = read_metadata(self.root)
+                if skills.retired_links_target(previous, self.root) != destination:
+                    fail("preflight_failed", component="skill", phase="transaction", detail="retired_skill_changed")
+                retired = previous[skills.LINKS.metadata_key]
             if _present(destination):
-                self._move(destination, Path(self.payload["external_files"][index]["backup"]), f"OLD_PLIST_{index}_MOVED")
+                backup = Path(self.payload["external_files"][index]["backup"])
+                self._move(destination, backup, f"OLD_PLIST_{index}_MOVED")
+                if retired:
+                    # If an external edit landed just before rename, roll back its actual bytes.
+                    skills.verify_retired_links_copy(backup, retired, self.root)
+                self._check_skill_backups(index=index, retired_launcher=(
+                    staged / "app.new" / skills.TASK.relative / "scripts/zerospace-task"
+                    if not self.payload["old_present"]["metadata"] else None))
         for name in ("app", "bin", "toolchain"):
             active = self.root / name
             if active.exists() or active.is_symlink():
@@ -1673,12 +1888,12 @@ class Transaction:
         for index, (source, destination) in enumerate(external_files):
             if source is not None:
                 destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                if destination.name in {spec.name for spec in skills.KNOWN_SPECS}:
+                if destination.name in skills.KNOWN_NAMES:
                     skills.safe_path(destination)
                 self._move(source, destination, f"NEW_PLIST_{index}_MOVED")
 
     def _commit_native(self, staged, metadata, *, list_running, list_present, stop_label, start_label,
-                       finalize_app, verify_integrity, verify, external_files) -> None:
+                       finalize_app, verify_integrity, verify, external_files, on_prepared) -> None:
         from .app_host import installed_pair
         if current_lock(self.parent, mode="EX") is None or list_present is None or verify_integrity is None:
             fail("NATIVE_OWNER_UNCERTAIN", component="transaction", phase="prepare")
@@ -1702,6 +1917,10 @@ class Transaction:
                 os.fsync(stream.fileno())
             _fsync_dir(backup.parent)
         self._record("PREPARED")
+        # No resume_a without a durable A. Capture health before any pause,
+        # stop or swap, including the first installation's setup obligation.
+        if on_prepared is not None:
+            on_prepared()
         self._record("RUNNING_LABELS_CAPTURED")
         failure = None
         # Wrappers retain H SH until CLEAN. Stop under L before acquiring H EX.
@@ -1754,6 +1973,7 @@ class Transaction:
                             and self.payload["target_pair"]["host_source_sha256"] != self.payload["previous_pair"]["host_source_sha256"]):
                         fail("HOST_UPDATE_REQUIRED", component="native_app", phase="verify")
                     self._record("VERIFIED")
+                    self._check_skill_backups()
                     atomic_write_json(staged / "metadata.new.json", metadata)
                     os.replace(staged / "metadata.new.json", metadata_path)
                     _fsync_dir(metadata_path.parent)
@@ -1884,6 +2104,7 @@ class Transaction:
         external_files: list[tuple[Path | None, Path]],
         list_present: Callable[[float], list[str]] | None = None,
         verify_integrity: Callable[[], None] | None = None,
+        on_prepared: Callable[[], None] | None = None,
     ) -> None:
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(self.root, 0o700)
@@ -1901,7 +2122,7 @@ class Transaction:
             for _, destination in external_files
         ]
         for _, destination in external_files:
-            if destination.name in {spec.name for spec in skills.KNOWN_SPECS}:
+            if destination.name in skills.KNOWN_NAMES:
                 if not skills.is_allowed_destination(destination, self.root, self.transaction_id):
                     fail("path_invalid", component="skill", phase="preflight")
                 skills.safe_path(destination)
@@ -1910,7 +2131,7 @@ class Transaction:
         if self.payload.get("operation"):
             self._commit_native(staged, metadata, list_running=list_running, list_present=list_present,
                 stop_label=stop_label, start_label=start_label, finalize_app=finalize_app, verify_integrity=verify_integrity,
-                verify=verify, external_files=external_files)
+                verify=verify, external_files=external_files, on_prepared=on_prepared)
             return
         committed = False
         try:
@@ -1942,6 +2163,7 @@ class Transaction:
                 self.fault("ACTIVATED")
             verify()
             self._record("VERIFIED")
+            self._check_skill_backups()
             metadata["transaction_id"] = self.transaction_id
             atomic_write_json(staged / "metadata.new.json", metadata)
             os.replace(staged / "metadata.new.json", metadata_path)
@@ -1995,6 +2217,7 @@ def transaction_active(root: Path) -> bool:
 def recover_pending(
     root: Path,
     *,
+    removal_pin: str | None = None,
     list_running: Callable[[], list[str]],
     stop_label: Callable[[str], None],
     start_label: Callable[[str], None],
@@ -2019,6 +2242,8 @@ def recover_pending(
                                           target_manifest_sha256=payload["target_manifest_sha256"])
                 transaction.payload = payload
                 transaction.validate_native_journal(root, journal, payload)
+                if payload["operation"] == "native_uninstall" and payload["target_manifest_sha256"] != removal_pin:
+                    fail("NATIVE_RECOVERY_REQUIRED", component="removal", phase="recovery")
                 native_transaction = transaction
             else:
                 if not isinstance(transaction_id, str) or not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z-[0-9]+-[0-9a-f]{16}", transaction_id) or journal.name != f".ZeroSpace.transaction.{transaction_id}.json":
@@ -2026,7 +2251,7 @@ def recover_pending(
                 for item in payload.get("external_files", []):
                     destination = Path(item["destination"])
                     backup = Path(item["backup"])
-                    skill_target = destination.name in {spec.name for spec in skills.KNOWN_SPECS} and skills.is_allowed_destination(destination, root, transaction_id)
+                    skill_target = destination.name in skills.KNOWN_NAMES and skills.is_allowed_destination(destination, root, transaction_id)
                     if not destination.is_absolute() or destination.parent != backup.parent or ("com.alohapeople.zerospace" not in destination.name and not skill_target) or backup.name != f".{destination.name}.previous.{transaction_id}":
                         raise ValueError
                     if skill_target:

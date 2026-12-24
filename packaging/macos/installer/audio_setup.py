@@ -1,4 +1,4 @@
-"""Preparación explícita de audio, bajo el bloqueo del instalador."""
+"""Explicit audio setup under the installer lock."""
 from __future__ import annotations
 import json
 import os
@@ -37,10 +37,10 @@ def _whisper(root: Path) -> dict:
 
 
 def install_needs(app: Path, root: Path, locale: str | None, workspace: Path) -> dict:
-    """Componentes de audio opcionales que debe adquirir una instalación o actualización.
+    """Identify optional audio components to acquire during installation or update.
 
-    Consulta el helper ya verificado en el stage; no descarga, no infiere y no pide permisos.
-    Un fallo transitorio del helper detiene la operación, nunca elige otro motor en silencio.
+    Query the verified staged helper without downloading, running inference or requesting permissions.
+    If the helper fails temporarily, stop rather than silently selecting another engine.
     """
     # Requirements come from this Mac's capabilities, not leftovers from an older release.
     needs = {"model": False, "ffmpeg": True, "engine": None}

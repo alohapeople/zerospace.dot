@@ -147,7 +147,7 @@ def validate_node_closure(node_archive: Path, plugin_source: Path, rows: list[di
         raise SystemExit("npm audit found vulnerabilities")
     return {
         "schema_version": 1,
-        "package_lock_sha256": "ef02e6333882e0f15cfb2b65830d4ba58f270506a9d17b35e4a6272c8e322c51",
+        "package_lock_sha256": "59ad61b8c76b9c1c38453ca0fc7d54a88efa7428f1c33a041ee4cdc36e90ce49",
         "npm_version": "11.19.0",
         "audit_level": "low",
         "vulnerabilities": {level: 0 for level in ("info", "low", "moderate", "high", "critical", "total")},
@@ -214,6 +214,7 @@ def validate_python_wheel_closure(lock_data: dict[str, object], wheels: Path) ->
             parents[dependency].add(name)
     parents["mlx"].add("direct")
     parents["mlx-whisper"].add("direct")
+    parents["pyyaml"].add("direct")
     for name, row in locked.items():
         if row.get("parents") != sorted(parents[name]):
             raise SystemExit(f"python dependency parents mismatch: {name}")
@@ -263,11 +264,13 @@ def make_zipapp(repo: Path, output: Path) -> None:
     entries: dict[str, bytes] = {"__main__.py": b"from zerospace_installer.app_host import run_entry\nraise SystemExit(run_entry())\n"}
     for path in sorted(sources.glob("*.py")):
         entries[f"zerospace_installer/{path.name}"] = path.read_bytes()
+    for name in ("__init__.py", "registration.py"):
+        entries[f"zerospace_models/{name}"] = (repo / "src/zerospace_models" / name).read_bytes()
     entries["zerospace_installer/dock-icon.png"] = (sources / "dock-icon.png").read_bytes()
     # One protocol implementation, copied verbatim into the standalone installer.
     entries["zerospace_installer/active_app.py"] = (repo / "src/zerospace_codex/active_app.py").read_bytes()
     entries["zerospace_installer/zero_access.py"] = (repo / "src/zerospace_codex/zero_access.py").read_bytes()
-    for name in ("native_lifetime.py", "native_subprocess.py", "pending.py"):
+    for name in ("native_lifetime.py", "native_subprocess.py", "pending.py", "channel_admission.py"):
         key = f"zerospace_installer/{name}"
         if key in entries:
             raise SystemExit("duplicate native protocol source")
@@ -286,7 +289,7 @@ def make_zipapp(repo: Path, output: Path) -> None:
             archive.writestr(info, entries[name], compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
 
 
-HOST_RELEASE_COMMIT = "ce829033b705e0f0311c04956f92ebe885c2dd36"
+HOST_RELEASE_COMMIT = "652506608b527756e77f64907f3a4f328f321704"
 PROTECTED_HOST_PATHS = ["packaging/macos/native", "packaging/macos/build_native.sh"]
 
 
@@ -324,16 +327,18 @@ def changed_host_inputs(repo, release=None):
 NATIVE_SOURCE_FILES = frozenset({
     "build_native.sh", "native/Info.plist.in", "native/main.m", "native/ZSRuntime.h", "native/ZSRuntime.m",
     "native/ZSPermission.h", "native/ZSPermission.m", "native/ZSServiceLaunch.h", "native/ZSServiceLaunch.m",
+    "native/AppIcon.icns", "native/ZSLicense.swift",
 })
 
 
-def write_native_source_archive(repo: Path, output: Path) -> str:
+def write_native_source_archive(repo: Path, output: Path, *, license_trial: bool = False) -> str:
     """Write the fixed source inventory for either a local fixture or release validation."""
-    if sum((repo / "packaging/macos" / name).stat().st_size for name in NATIVE_SOURCE_FILES) > 8 * 1024 * 1024:
+    inventory = NATIVE_SOURCE_FILES | {"native/ZSLicenseTrial.swift"} if license_trial else NATIVE_SOURCE_FILES
+    if sum((repo / "packaging/macos" / name).stat().st_size for name in inventory) > 8 * 1024 * 1024:
         raise SystemExit("native source expanded size exceeds limit")
     with output.open("xb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", mtime=0, filename="") as compressed:
         with tarfile.open(fileobj=compressed, mode="w", format=tarfile.USTAR_FORMAT) as archive:
-            for name in sorted(NATIVE_SOURCE_FILES):
+            for name in sorted(inventory):
                 source = repo / "packaging/macos" / name
                 if not source.is_file() or source.is_symlink():
                     raise SystemExit("native source inventory invalid")
@@ -350,14 +355,38 @@ def write_native_source_archive(repo: Path, output: Path) -> str:
     return version
 
 
-def build_native_source_archive(repo: Path, output: Path) -> str:
+def build_native_source_archive(repo: Path, output: Path, *, license_trial: bool = False) -> str:
     """Require the independently reviewed host source before release packaging."""
     if changed_host_inputs(repo):
         raise SystemExit("Release would replace the stable macOS permission host")
-    version = write_native_source_archive(repo, output)
-    if sha256(output) != "3b7dfc981296b9e9b1551cfba42ca38b6e7baea7432c1f2a14d9ebcac24ef6a4":
+    from installer.app_host import MINIMAL_HOST_SOURCE, TRIAL_HOST_SOURCE
+    version = write_native_source_archive(repo, output, license_trial=license_trial)
+    if sha256(output) != (TRIAL_HOST_SOURCE if license_trial else MINIMAL_HOST_SOURCE):
         raise SystemExit("Release would replace the stable macOS permission host source archive")
     return version
+
+
+
+def pack_permission_host(bundle: Path, output: Path) -> None:
+    """Archive the pre-signed host with a fixed, portable inventory and times."""
+    if bundle.name != "ZeroSpace.app":
+        raise SystemExit("Incorrect permissions host")
+    subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(bundle)], check=True)
+    with output.open("xb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", mtime=0, filename="") as compressed:
+        with tarfile.open(fileobj=compressed, mode="w", format=tarfile.USTAR_FORMAT) as archive:
+            for path in sorted(bundle.rglob("*")):
+                if path.is_symlink() or not (path.is_dir() or path.is_file()):
+                    raise SystemExit("Invalid permissions host entry")
+                info = tarfile.TarInfo(f"ZeroSpace.app/{path.relative_to(bundle).as_posix()}")
+                if path.is_dir():
+                    info.type = tarfile.DIRTYPE
+                    info.mode = 0o700
+                    archive.addfile(info)
+                else:
+                    info.mode = 0o700 if path.relative_to(bundle).as_posix() == "Contents/MacOS/ZeroSpace" else 0o600
+                    info.size = path.stat().st_size
+                    with path.open("rb") as stream:
+                        archive.addfile(info, stream)
 
 
 def verify_permission_host(archive: Path, destination: Path) -> None:
@@ -403,10 +432,12 @@ def prepare_model_gateway(repo: Path, work: Path, *, node: Path | None = None, n
 
 def make_app_tar(repo: Path, wheel: Path, output: Path, epoch: int, *, audio_adapter: Path | None = None,
                  native_service: Path | None = None, lifecycle_service: Path | None = None,
-                 development_assets=(), model_gateway_dependencies: Path | None = None) -> None:
+                 development_assets=(), model_gateway_dependencies: Path | None = None,
+                 gateway_bundle: Path | None = None) -> None:
     members: list[tuple[str, Path]] = [(f"payload/{wheel.name}", wheel)]
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from installer.skills import BROWSER, SPECS, inventory
+    from installer.skills import BROWSER, SPECS, WORKSPACE_LAUNCHERS, WORKSPACE_SKILLS, inventory
+    from installer.workspace_project import TEMPLATES
     executable_members: set[str] = set()
     members.append(("payload/libexec/credential-form.js", repo / "packaging/macos/installer/credential-form.js"))
     for name, executable in (("zerospace-native-service", native_service), ("zerospace-service", lifecycle_service)):
@@ -414,6 +445,18 @@ def make_app_tar(repo: Path, wheel: Path, output: Path, epoch: int, *, audio_ada
             member = "payload/libexec/" + name
             members.append((member, executable))
             executable_members.add(member)
+    if gateway_bundle is not None:
+        sys.path.insert(0, str(repo / 'src'))
+        from zerospace_models.registration import BUNDLE, BUNDLE_FILES, EXECUTABLE, check_bundle
+        if gateway_bundle.name != BUNDLE.name or not check_bundle(gateway_bundle.parent.parent):
+            raise SystemExit('Invalid signed gateway bundle')
+        subprocess.run(['/usr/bin/codesign', '--verify', '--strict', str(gateway_bundle)], check=True)
+        for name in BUNDLE_FILES:
+            relative = BUNDLE / name
+            member = 'payload/' + relative.as_posix()
+            members.append((member, gateway_bundle / name))
+            if relative == EXECUTABLE:
+                executable_members.add(member)
     for recipe in ("local-notes.js", "mail.js", "mail-compose.applescript"):
         members.append(("payload/libexec/" + recipe, repo / "packaging/macos/services" / recipe))
     for source in development_assets:
@@ -434,14 +477,14 @@ def make_app_tar(repo: Path, wheel: Path, output: Path, epoch: int, *, audio_ada
                 executable_members.add(archive_name)
     members.append(("payload/codex-relay/zerospace-codex-relay.mjs",
                     repo / "packaging/codex-relay/zerospace-codex-relay.mjs"))
-    for name in ("zerospace-task-to-skill", "zerospace-memory", "zerospace-relay", "zerospace-antigravity", "zerospace-ollama"):
+    for name in WORKSPACE_SKILLS:
         members.append((f"payload/workspace/skills/{name}/SKILL.md",
                         repo / ".agents/skills" / name / "SKILL.md"))
-    memory_launcher = "payload/workspace/skills/zerospace-memory/scripts/zerospace-memory"
-    members.append((memory_launcher, repo / ".agents/skills/zerospace-memory/scripts/zerospace-memory"))
-    executable_members.add(memory_launcher)
-    for name in (".instructions.md", ".onboarding.md", ".memory-import.md", ".create-zero-space.md", ".daily-review.md", ".morning-briefing.md", "zero.toml", ".zero.md", ".task-role.md",
-                 "instructions/zero-conversation.md"):
+    for name in WORKSPACE_LAUNCHERS:
+        launcher = f"payload/workspace/skills/{name}/scripts/{name}"
+        members.append((launcher, repo / ".agents/skills" / name / "scripts" / name))
+        executable_members.add(launcher)
+    for name in (*TEMPLATES, "zero.toml"):
         members.append((f"payload/workspace/{name}", repo / "packaging/macos/workspace" / name))
     for name in ("auth-state.js", "index.js", "lock-helper.js", "package.json", "package-lock.json", "plugin.js", "runtime.js", "wa-web-version.js", "service-lifetime.js", "history-store.js"):
         members.append((f"payload/whatsapp_baileys/{name}", repo / "plugins/whatsapp_baileys" / name))
@@ -450,7 +493,7 @@ def make_app_tar(repo: Path, wheel: Path, output: Path, epoch: int, *, audio_ada
         raise SystemExit("The model gateway source inventory is missing.")
     dependencies = model_gateway_dependencies or prepare_model_gateway(repo, output.parent)
     product_files = ["package.json", "package-lock.json", "THIRD_PARTY_NOTICES.md",
-                     *["src/" + name for name in ("gateway.mjs", "antigravity.mjs", "ollama.mjs", "ollama-catalog.mjs", "server.mjs", "session.mjs", "protocol.mjs", "catalog.mjs", "models.mjs", "search.mjs", "image-history.mjs", "catalog-observation.mjs", "workspace-harness.mjs")],
+                     *["src/" + name for name in ("gateway.mjs", "intelligence.mjs", "antigravity.mjs", "atomic.mjs", "ollama.mjs", "ollama-catalog.mjs", "server.mjs", "session.mjs", "protocol.mjs", "catalog.mjs", "models.mjs", "search.mjs", "image-history.mjs", "catalog-observation.mjs", "workspace-harness.mjs")],
                      *["scripts/" + name for name in ("bridge_config.py", "runtime_paths.py", "picker.py")]]
     for name in product_files:
         members.append(("payload/model-gateway/" + name, gateway / name))
@@ -542,6 +585,81 @@ def reuse_audio_adapter(repo: Path, source: Path, pin: str, output: Path) -> Non
     subprocess.run(['/usr/bin/codesign', '--verify', '--strict', str(output)], check=True)
 
 
+RELEASE_HEADERS = {
+    "README.md": None,
+    "packaging/macos/README.md": None,
+    "packaging/macos/workspace/.zero.md": "Zero",
+    "packaging/macos/workspace/.zero-workers.md": "Codex Worker",
+    "packaging/macos/workspace/.zero-routine.md": "Routine Executor",
+    "packaging/macos/workspace/.dot": "Dot",
+    "packaging/macos/workspace/.dot-workers.md": "Dot Worker",
+}
+
+
+def release_markers(repo: Path, iteration: int, *, prepare=False, revision=None) -> None:
+    """Validate all release headers before preparing a distribution commit or admitting a build."""
+    if iteration < 0:
+        raise SystemExit("release iteration invalid")
+    target = f"Release: R{iteration}".encode()
+    changes = []
+    for name, role in RELEASE_HEADERS.items():
+        path = repo / name
+        if not path.is_file() or path.resolve() != path:
+            raise SystemExit(f"{name}: missing or unsafe release file")
+        data = path.read_bytes()
+        markers = list(re.finditer(rb"(?m)^Release:[^\r\n]*", data))
+        if len(markers) != 1:
+            raise SystemExit(f"{name}: {'duplicate' if markers else 'missing'} release marker")
+        marker = markers[0]
+        current = marker.group()
+        if not re.fullmatch(rb"Release: R[0-9]+", current):
+            raise SystemExit(f"{name}: invalid release marker")
+        if not re.match(rb"(?:# [^\r\n]*\r?\n)?(?:\r?\n)*Release: ", data):
+            raise SystemExit(f"{name}: release marker outside the header")
+        if role:
+            expected = f"Role: {role}".encode()
+            if (re.findall(rb"(?m)^Role:[^\r\n]*", data) != [expected]
+                    or data[marker.end():].splitlines()[1:2] != [expected]):
+                raise SystemExit(f"{name}: expected one header role '{role}'")
+        stamped = data[:marker.start()] + target + data[marker.end():]
+        if role:
+            # Keep Release and Role contiguous and stamp the instruction revision
+            # in the same header operation for all five release guides.
+            role_end = marker.start() + len(target)
+            newline = b"\r\n" if stamped[role_end:].startswith(b"\r\n") else b"\n"
+            role_end += len(newline) + len(expected)
+            remainder = stamped[role_end:]
+            old_revision = re.match(rb"\r?\nInstructions:[^\r\n]*", remainder)
+            revisions = re.findall(rb"(?m)^Instructions:[^\r\n]*", stamped)
+            if len(revisions) != int(old_revision is not None):
+                raise SystemExit(f"{name}: misplaced or duplicate instruction revision")
+            if old_revision:
+                remainder = remainder[old_revision.end():]
+            stamped = stamped[:role_end] + newline + b"Instructions: R" + str(iteration).encode() + b".00" + remainder
+        if data != stamped:
+            if current != target:
+                detail = f"{name}: {current.decode()} -> {target.decode()}"
+            else:
+                detail = f"{name}: expected instruction revision R{iteration}.00"
+            if not prepare:
+                raise SystemExit(detail)
+            changes.append((path, stamped, detail))
+        if revision is not None:
+            committed = subprocess.run(["git", "-C", str(repo), "show", f"{revision}:{name}"], capture_output=True)
+            if committed.returncode or committed.stdout != data:
+                raise SystemExit(f"{name}: release file differs from the source revision")
+    for path, data, detail in changes:
+        temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+        try:
+            with temp:
+                temp.write(data)
+                os.fchmod(temp.fileno(), path.stat().st_mode & 0o777)
+            os.replace(temp.name, path)
+        finally:
+            Path(temp.name).unlink(missing_ok=True)
+        print(detail)
+
+
 def build(args: argparse.Namespace) -> None:
     os.umask(0o077)
     repo = Path(args.repo).resolve()
@@ -557,9 +675,10 @@ def build(args: argparse.Namespace) -> None:
     epoch = int(subprocess.run(["git", "-C", str(repo), "show", "-s", "--format=%ct", "HEAD"], capture_output=True, text=True, check=True).stdout.strip())
     if args.source_commit != head or args.source_date_epoch != epoch:
         raise SystemExit("source identity does not match repository HEAD")
+    release_markers(repo, args.release_iteration, revision=head)
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", args.zerospace_version):
         raise SystemExit("zerospace version invalid")
-    verify(repo / "plugins/whatsapp_baileys/package-lock.json", 58_266, "ef02e6333882e0f15cfb2b65830d4ba58f270506a9d17b35e4a6272c8e322c51")
+    verify(repo / "plugins/whatsapp_baileys/package-lock.json", 58_266, "59ad61b8c76b9c1c38453ca0fc7d54a88efa7428f1c33a041ee4cdc36e90ce49")
     verify(repo / "plugins/whatsapp_baileys/package.json", 384, "0f2f87eaac133a18e0e9b0419700e8e7522b25f725b113945a7acd82c9c7bd77")
     output.mkdir(parents=True, mode=0o700)
     python = Path(os.environ.get("ZEROSPACE_RELEASE_PYTHON", os.sys.executable)).resolve()
@@ -587,26 +706,30 @@ def build(args: argparse.Namespace) -> None:
         gateway_dependencies = prepare_model_gateway(repo, work, node=gateway_node, npm_cache=cache / "model-gateway-npm")
         native_service = work / "zerospace-native-service"
         lifecycle_service = work / "zerospace-service"
+        gateway_bundle = work / 'libexec/ModelGateway.app'
         subprocess.run(["/bin/sh", str(repo / "packaging/macos/services/build.sh"), str(native_service)], check=True)
         subprocess.run(["/bin/sh", str(repo / "packaging/macos/services/lifecycle/build.sh"), str(lifecycle_service)], check=True)
+        subprocess.run(['/bin/sh', str(repo / 'packaging/macos/services/gateway/build.sh'), str(gateway_bundle)], check=True)
         make_app_tar(repo, project_wheel, app_tar, args.source_date_epoch, audio_adapter=audio_adapter, native_service=native_service,
                      lifecycle_service=lifecycle_service, development_assets=task_development_assets(repo, cache),
-                     model_gateway_dependencies=gateway_dependencies)
+                     model_gateway_dependencies=gateway_dependencies, gateway_bundle=gateway_bundle)
         installer = output / "zerospace-installer-1.1.0.pyz"
         make_zipapp(repo, installer)
         bootstrap = output / "zerospace-bootstrap-1.1.0.sh"
         shutil.copyfile(repo / "packaging/macos/bootstrap.sh", bootstrap)
         os.chmod(bootstrap, 0o755)
         native_source = output / "zerospace-native-host-source.tar.gz"
-        host_version = build_native_source_archive(repo, native_source)
+        license_trial = getattr(args, "license_trial", False)
+        host_version = build_native_source_archive(repo, native_source, license_trial=license_trial)
         signed_host = output / "zerospace-native-host-bundle.tar.gz"
-        shutil.copyfile(repo / "packaging/macos/release" / signed_host.name, signed_host)
+        shipped_host = "zerospace-native-host-trial-bundle.tar.gz" if license_trial else signed_host.name
+        shutil.copyfile(repo / "packaging/macos/release" / shipped_host, signed_host)
         verify_permission_host(signed_host, work / "permission-host")
         lock = output / "python-runtime-lock-v1.json"
         shutil.copyfile(repo / "packaging/macos/release/python-runtime-lock.json", lock)
-        package_lock = output / "whatsapp-baileys-package-lock-ef02e6333882.json"
+        package_lock = output / "whatsapp-baileys-package-lock-59ad61b8c76b.json"
         shutil.copyfile(repo / "plugins/whatsapp_baileys/package-lock.json", package_lock)
-        audit = output / "node-audit-ef02e6333882.json"
+        audit = output / "node-audit-59ad61b8c76b.json"
         copy_verified(cache / PYTHON_NAME, output / PYTHON_NAME, PYTHON_SIZE, PYTHON_SHA)
         copy_verified(cache / NODE_NAME, output / NODE_NAME, NODE_SIZE, NODE_SHA)
         inventory = output / "node-package-assets-v1.json"
@@ -635,7 +758,7 @@ def build(args: argparse.Namespace) -> None:
                 "license": license_name, "filename": filename, "architecture": node_architecture(entry),
                 "optional": bool(entry.get("optional", False)),
             })
-        inventory.write_bytes(canonical({"schema_version": 1, "package_lock_sha256": "ef02e6333882e0f15cfb2b65830d4ba58f270506a9d17b35e4a6272c8e322c51", "npm_version": "11.19.0", "packages": npm_rows}))
+        inventory.write_bytes(canonical({"schema_version": 1, "package_lock_sha256": "59ad61b8c76b9c1c38453ca0fc7d54a88efa7428f1c33a041ee4cdc36e90ce49", "npm_version": "11.19.0", "packages": npm_rows}))
         audit.write_bytes(canonical(validate_node_closure(output / NODE_NAME, repo / "plugins/whatsapp_baileys", npm_rows, cache, work)))
         notices = output / f"THIRD_PARTY_NOTICES-{args.zerospace_version}.txt"
         for name in ("pip-26.2.1-py3-none-any.whl", "setuptools-84.0.0-py3-none-any.whl"):
@@ -698,7 +821,7 @@ def build(args: argparse.Namespace) -> None:
             wheel = wheels_out / package["filename"]
             item = asset(f"wheel-{package['name'].replace('_','-')}", wheel, package["version"], "staging/wheels/", "wheel", "arm64" if "arm64" in package["platform_tag"] else "any", package["license"])
             item["source"]["path"] = f"wheels/{wheel.name}"
-            item["required"] = False  # Only the Whisper engine imports these (mlx, torch, numpy...).
+            item["required"] = package["scope"] == "core"  # Remaining wheels are specific to Whisper.
             assets.append(item)
         assets.append(asset("claude-sdk-lock", sdk_lock, "1", "staging/claude-sdk-lock", "json", "any", "first-party", redistribution="first-party"))
         for package in [*sdk_lock_data["packages"], {"name": "claude-agent-sdk", "version": sdk_lock_data["source"]["version"],
@@ -752,19 +875,27 @@ def build(args: argparse.Namespace) -> None:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--prepare-release-markers", action="store_true", help="Update the seven headers before committing")
+    parser.add_argument("--repo", required=True)
+    parser.add_argument("--release-iteration", required=True, type=int)
+    if "--prepare-release-markers" in sys.argv[1:]:
+        return parser.parse_args()
     parser.add_argument("--artifact-cache", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--zerospace-version", required=True)
-    parser.add_argument("--release-iteration", required=True, type=int)
     parser.add_argument("--source-commit", required=True)
     parser.add_argument("--source-date-epoch", required=True, type=int)
-    parser.add_argument("--repo", required=True)
     parser.add_argument("--version-output", help="Informational descriptor outside the release; default: sibling version.json")
     parser.add_argument('--audio-from-release', help='Reuse audio bytes from this authenticated release when its audio source matches')
     parser.add_argument('--audio-manifest-sha256', help='Required manifest pin for --audio-from-release')
+    parser.add_argument("--license-trial", action="store_true", help=argparse.SUPPRESS)
     return parser.parse_args()
 
 
 if __name__ == "__main__":
-    build(parse_args())
+    args = parse_args()
+    if args.prepare_release_markers:
+        release_markers(Path(args.repo).resolve(), args.release_iteration, prepare=True)
+    else:
+        build(args)

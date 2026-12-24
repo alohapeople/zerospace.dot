@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import ctypes
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from contextvars import ContextVar
-from dataclasses import dataclass
+from contextvars import ContextVar, copy_context
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import platform
@@ -28,13 +30,13 @@ FINAL_VALIDATION_SECONDS = 30
 SYSTEM_COMMAND_SECONDS = 5
 SYSTEM_OUTPUT_BYTES = 4 * 1024 * 1024
 PROFILE_DATABASE = re.compile(r'(?:state|logs)_[0-9]+\.sqlite')
-_verification_cache: ContextVar[dict | None] = ContextVar("code_verification_scope", default=None)
+_verification_cache: ContextVar[tuple[dict, bool] | None] = ContextVar("code_verification_scope", default=None)
 
 
 @contextmanager
-def verification_scope():
-    """Deduplicate signature commands during one verified session opening only."""
-    token = _verification_cache.set({})
+def verification_scope(*, check_resources: bool = False):
+    """Deduplicate signatures within one opening or resource-checked operation."""
+    token = _verification_cache.set(({}, check_resources))
     try:
         yield
     finally:
@@ -56,6 +58,7 @@ class CodeIdentity:
     cdhash: str
     team_id: str
     file_identity: tuple[int, int, int, int, int]
+    resource_witness: tuple | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,8 +75,9 @@ class ActiveAppContext:
 
 
 class ActiveAppError(RuntimeError):
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, *, phase: str | None = None) -> None:
         self.reason = reason
+        self.phase = phase
         super().__init__(reason)
 
 
@@ -162,7 +166,12 @@ def _run_system_command(command: list[str], *, deadline: float) -> tuple[bytes, 
         if process.wait(timeout=max(.001, end - time.monotonic())) != 0:
             raise ActiveAppError("app_identity_unverified")
         return bytes(outputs[0]), bytes(outputs[1])
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired as exc:
+        scope = _verification_cache.get()
+        # A child can outlive closed output pipes. Classify that deadline for
+        # the scoped send without changing other clients' failure contracts.
+        raise ActiveAppError("discovery_timeout" if scope and scope[1] else "app_identity_unverified") from exc
+    except OSError as exc:
         raise ActiveAppError("app_identity_unverified") from exc
     finally:
         selector.close()
@@ -194,6 +203,34 @@ def _file_identity(path: Path) -> tuple[int, int, int, int, int]:
         raise ActiveAppError("app_identity_unverified") from exc
 
 
+def _sealed_bundle_stamp(executable: Path, *, deadline: float) -> tuple | None:
+    """Watch resources codesign may verify even when invoked on the executable."""
+    bundle = next((p for p in executable.parents if p.suffix == '.app'), None)
+    if bundle is None:
+        return ()
+
+    def unreadable(error):
+        raise error
+
+    try:
+        entries = [path_identity(bundle)]
+        for root, dirs, files, fd in os.fwalk(bundle, onerror=unreadable, follow_symlinks=False):
+            _budget(deadline)
+            dirs.sort()
+            for name in sorted((*dirs, *files)):
+                _budget(deadline)
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if stat.S_ISLNK(info.st_mode) and not (Path(root) / name).resolve(strict=True).is_relative_to(bundle):
+                    return None  # The tree would not witness changes to the target.
+                entries.append((root, name, info.st_dev, info.st_ino, info.st_mode, info.st_uid,
+                                info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+        return tuple(entries)
+    except ActiveAppError:
+        raise
+    except (OSError, RuntimeError, ValueError):
+        return None  # Fall back to the full signature check.
+
+
 def _read_code_identity(process: ProcessIdentity, *, deadline: float) -> CodeIdentity:
     _budget(deadline)
     if _read_process(process.pid) != process:
@@ -203,9 +240,11 @@ def _read_code_identity(process: ProcessIdentity, *, deadline: float) -> CodeIde
     if libc.csops(process.pid, CS_OPS_CDHASH, live, CDHASH_BYTES) != 0:
         raise ActiveAppError("app_identity_unverified")
     before = _file_identity(process.executable)
-    cache = _verification_cache.get()
-    cache_key = (process.executable, before)
-    cached = cache.get(cache_key) if cache is not None else None
+    scope = _verification_cache.get()
+    cache, check_resources = scope if scope is not None else (None, False)
+    resources = _sealed_bundle_stamp(process.executable, deadline=deadline) if check_resources else ()
+    cache_key = (process.executable, before, resources)
+    cached = cache.get(cache_key) if cache is not None and resources is not None else None
     if cached is not None:
         if (live.raw.hex() != cached.cdhash or _read_process(process.pid) != process
                 or _file_identity(process.executable) != before):
@@ -223,8 +262,11 @@ def _read_code_identity(process: ProcessIdentity, *, deadline: float) -> CodeIde
     _run_system_command(['/usr/bin/codesign', '--verify', '--strict', str(process.executable)], deadline=deadline)
     if live.raw.hex() != hashes[0].lower() or _file_identity(process.executable) != before or _read_process(process.pid) != process:
         raise ActiveAppError("runtime_changed")
-    identity = CodeIdentity(hashes[0].lower(), teams[0], before)
-    if cache is not None:
+    identity = CodeIdentity(hashes[0].lower(), teams[0], before,
+                            resource_witness=resources if check_resources else None)
+    if resources is not None and check_resources and resources != _sealed_bundle_stamp(process.executable, deadline=deadline):
+        raise ActiveAppError("runtime_changed")
+    if cache is not None and resources is not None:
         cache[cache_key] = identity
     return identity
 
@@ -419,12 +461,41 @@ def _verify_app_candidate(candidate: tuple[ProcessIdentity, ProcessIdentity, Pat
             raise ValueError()
     except (ValueError, UnicodeError) as exc:
         raise ActiveAppError('app_identity_unverified') from exc
-    app_code = _read_code_identity(app, deadline=deadline)
-    server_code = _read_code_identity(server, deadline=deadline)
+    scope = _verification_cache.get()
+    resource_checked = scope is not None and scope[1]
+    app_proof = None
+    if resource_checked:
+        # A scoped send needs both first proofs. Overlap only these independent
+        # checks with the same deadline and resource-witness scope. Always join
+        # this worker before continuing or unwinding; no attestation leaves the
+        # operation and the full context is revalidated below.
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            run_in_scope = copy_context().run
+            try:
+                app_proof = worker.submit(run_in_scope, _read_code_identity, app, deadline=deadline)
+            except RuntimeError:
+                pass  # Thread capacity is not a requirement for the original proofs.
+            if app_proof is not None:
+                try:
+                    server_code = _read_code_identity(server, deadline=deadline)
+                except ActiveAppError:
+                    app_proof.result()  # Preserve the app check's failure precedence.
+                    raise
+                app_code = app_proof.result()
+    if app_proof is None:
+        app_code = _read_code_identity(app, deadline=deadline)
+        server_code = _read_code_identity(server, deadline=deadline)
     home = _read_state_home(server, deadline=deadline)
     if home != expected_home.resolve(strict=True):
         raise ActiveAppError('context_mismatch')
     value = home.stat()
+    # The server proof can finish before its peer. Refresh the live process and
+    # sealed resources immediately before running its binary, independently of
+    # the complete context revalidation after the version check.
+    if app_proof is not None:
+        refreshed = _read_code_identity(server, deadline=deadline)
+        if refreshed != server_code or refreshed.resource_witness != server_code.resource_witness:
+            raise ActiveAppError('runtime_changed')
     output, _ = _run_system_command([str(server.executable), '--version'], deadline=deadline)
     try:
         lines = output.decode('utf-8', 'strict').splitlines()
@@ -438,17 +509,22 @@ def _verify_app_candidate(candidate: tuple[ProcessIdentity, ProcessIdentity, Pat
 
 
 def revalidate_active_app(context: ActiveAppContext, *, deadline: float) -> None:
-    _budget(deadline)
-    if _read_process(context.app.pid) != context.app or _read_process(context.server.pid) != context.server:
-        raise ActiveAppError('runtime_changed')
-    if _read_bundle(context.app) != (context.bundle, context.bundle_id):
-        raise ActiveAppError('runtime_changed')
-    if _read_code_identity(context.app, deadline=deadline) != context.app_code or _read_code_identity(context.server, deadline=deadline) != context.server_code:
-        raise ActiveAppError('runtime_changed')
-    home = _read_state_home(context.server, deadline=deadline)
-    value = home.stat()
-    if home != context.codex_home or (value.st_dev, value.st_ino) != context.home_identity:
-        raise ActiveAppError('runtime_changed')
+    try:
+        _budget(deadline)
+        if _read_process(context.app.pid) != context.app or _read_process(context.server.pid) != context.server:
+            raise ActiveAppError('runtime_changed')
+        if _read_bundle(context.app) != (context.bundle, context.bundle_id):
+            raise ActiveAppError('runtime_changed')
+        if _read_code_identity(context.app, deadline=deadline) != context.app_code or _read_code_identity(context.server, deadline=deadline) != context.server_code:
+            raise ActiveAppError('runtime_changed')
+        home = _read_state_home(context.server, deadline=deadline)
+        value = home.stat()
+        if home != context.codex_home or (value.st_dev, value.st_ino) != context.home_identity:
+            raise ActiveAppError('runtime_changed')
+    except ActiveAppError as exc:
+        if exc.reason == 'discovery_timeout':
+            raise ActiveAppError(exc.reason, phase='revalidate') from exc
+        raise
 
 
 def verify_inspector(pid: int, context: ActiveAppContext, *, expected: ProcessIdentity | None, deadline: float) -> ProcessIdentity:
@@ -462,7 +538,44 @@ def verify_inspector(pid: int, context: ActiveAppContext, *, expected: ProcessId
     return process
 
 
-def resolve_channel_app(expected_home: Path, *, deadline: float | None = None) -> ActiveAppContext:
+def _rollout_owner(contexts: list[ActiveAppContext], rollout: Path | None, *, deadline: float) -> ActiveAppContext:
+    """Break a profile tie only with the verified thread's unique open writer."""
+    _budget(deadline)
+    if rollout is None or not rollout.is_relative_to(contexts[0].codex_home / 'sessions'):
+        raise ActiveAppError('app_ambiguous')
+    try:
+        before = rollout.lstat()
+        if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid()
+                or rollout.resolve(strict=True) != rollout):
+            raise ActiveAppError('app_ambiguous')
+        # lsof matches the file by device/inode. A read-only observer, the
+        # helper's name and the order of the process list prove no ownership.
+        output, _ = _run_system_command(
+            ['/usr/sbin/lsof', '-nP', '-Fpa', '--', str(rollout)], deadline=deadline)
+        if not os.path.samestat(before, rollout.lstat()):
+            raise ActiveAppError('runtime_changed')
+    except OSError as exc:
+        raise ActiveAppError('app_ambiguous') from exc
+    except ActiveAppError as exc:
+        # lsof exits nonzero when the session file has no open handles.
+        if exc.reason != 'app_identity_unverified':
+            raise
+        raise ActiveAppError('app_ambiguous') from exc
+    writers = set()
+    process = None
+    for field in output.splitlines():
+        if field.startswith(b'p'):
+            process = field
+        elif field in (b'aw', b'au'):
+            writers.add(process)
+    for context in contexts:
+        if writers == {f'p{context.server.pid}'.encode()}:
+            return context
+    raise ActiveAppError('app_ambiguous')
+
+
+def resolve_channel_app(expected_home: Path, *, deadline: float | None = None,
+                        owner_rollout: Callable[[], Path | None] | None = None) -> ActiveAppContext:
     """Resolve one verified running App for persisted home, without caller ancestry."""
     if sys.platform != 'darwin' or platform.machine() != 'arm64':
         raise ActiveAppError('unsupported_platform')
@@ -502,7 +615,12 @@ def resolve_channel_app(expected_home: Path, *, deadline: float | None = None) -
                 reason = exc.reason
             continue
         contexts.append(context)
-    if len(contexts) != 1:
+    if len(contexts) == 1:
+        selected = contexts[0]
+    elif contexts and owner_rollout is not None:
+        _budget(deadline)
+        selected = _rollout_owner(contexts, owner_rollout(), deadline=deadline)
+    else:
         raise ActiveAppError('app_ambiguous' if contexts else profile_reason or reason)
-    revalidate_active_app(contexts[0], deadline=deadline)
-    return contexts[0]
+    revalidate_active_app(selected, deadline=deadline)
+    return selected

@@ -1,4 +1,4 @@
-"""Adaptador explícito al helper verificado; no instala recursos ni cambia configuración."""
+"""Adapter for the verified native helper; it does not install assets or change configuration."""
 from __future__ import annotations
 
 import hashlib
@@ -17,11 +17,11 @@ from .pcm import validate_pcm
 
 
 class NativeAudioError(RuntimeError):
-    """Fallo cerrado del helper, después de confirmar la terminación."""
+    """Closed failure of the helper, with no child process left running."""
 
 
 class NativeAudioCleanupError(RuntimeError):
-    """No autoriza fallback mientras haya un proceso sin recoger."""
+    """Fallback is not allowed while a child process has not been reaped."""
 
 
 class NativeAudio:

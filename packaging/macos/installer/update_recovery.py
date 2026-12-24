@@ -10,7 +10,7 @@ import subprocess
 from datetime import datetime, timezone
 
 from .errors import fail
-from .metadata import atomic_write_json, sha256_file, tree_digest
+from .metadata import matches_component_tree, atomic_write_json, sha256_file, tree_digest
 
 STATE = "state/installer/update-state.json"
 
@@ -62,6 +62,64 @@ def _digest(path):
     return tree_digest(path) if path.is_dir() and not path.is_symlink() else sha256_file(path)
 
 
+def _verify_retained_host(root, folder, descriptor):
+    """Prove the previous signed host and its receipt, not a new source package."""
+    from .app_host import RECEIPT_FIELDS, SUPPORTED_HOST_VERSIONS, _host_info_matches, lifetime_module, native_bundle
+    from .transaction import _pair_shape
+
+    previous, replaced_by = descriptor['pair'], descriptor['replaced_by']
+    bundle = native_bundle(root)
+    receipt_path = root/'config/native-app.json'
+    try:
+        for pair in (previous, replaced_by):
+            _pair_shape(pair)
+            if pair['launch_mode'] != 'native_wrapper_v1':
+                raise ValueError()
+        if (replaced_by['transaction_id'] != descriptor['transaction']
+                or replaced_by['host_source_sha256'] == previous['host_source_sha256']):
+            raise ValueError()
+        for row in descriptor['external']:
+            name = row['name']
+            if name is not None and (not isinstance(name, str) or not re.fullmatch(r'external-[0-9]+', name)
+                                     or name not in descriptor['inventory']):
+                raise ValueError()
+
+        def saved(destination):
+            name, = [row['name'] for row in descriptor['external'] if row['destination'] == str(destination)]
+            if not isinstance(name, str) or not re.fullmatch(r'external-[0-9]+', name) or name not in descriptor['inventory']:
+                raise ValueError()
+            path = folder/name
+            if path.is_symlink():
+                raise ValueError()
+            return path
+
+        host, receipt_file = saved(bundle), saved(receipt_path)
+        if host == receipt_file:
+            raise ValueError()
+        receipt = _private(root, receipt_file)
+        metadata = _private(root, folder/'metadata.json')
+        host_asset, = [row for row in metadata['release_assets'] if row['id'] == 'native-host-source']
+        if (set(receipt) != RECEIPT_FIELDS or type(receipt['schema_version']) is not int or receipt['schema_version'] != 1
+                or receipt['status'] != 'installed' or receipt['launch_mode'] != previous['launch_mode']
+                or receipt['bundle_id'] != 'com.alohapeople.zerospace' or receipt['host_version'] not in SUPPORTED_HOST_VERSIONS
+                or receipt['host_source_sha256'] != previous['host_source_sha256']
+                or receipt['host_tree_sha256'] != previous['host_tree_sha256']
+                or receipt['product_release_id'] != previous['release_id'] or metadata['release_id'] != previous['release_id']
+                or receipt['product_manifest_sha256'] != previous['manifest_sha256']
+                or receipt['expected_manifest_sha256'] != previous['manifest_sha256']
+                or metadata['manifest_sha256'] != previous['manifest_sha256']
+                or receipt['transaction_id'] != previous['transaction_id'] or metadata['transaction_id'] != previous['transaction_id']
+                or metadata['installed_components'] != previous['installed_components']
+                or host_asset['sha256'] != receipt['host_source_sha256'] or host_asset['version'] != receipt['host_version']
+                or tree_digest(host) != previous['host_tree_sha256'] or not _host_info_matches(host, receipt['host_version'])):
+            raise ValueError()
+        subprocess.run(['/usr/bin/codesign', '--verify', '--strict', str(host)],
+                       check=True, capture_output=True, timeout=15)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError,
+            lifetime_module().NativeProtocolError):
+        fail('HOST_PRODUCT_MISMATCH', component='retained-host', phase='verify')
+
+
 def retain_previous(transaction):
     """Rename verified old trees once; replay tolerates any completed rename."""
     from .transaction import _fsync_dir, current_lock
@@ -92,18 +150,24 @@ def retain_previous(transaction):
         if source.exists() or source.is_symlink():
             if destination.exists() or destination.is_symlink():
                 fail("restore_failed", component="retained", phase="rename", detail="ambiguous_backup")
-            if expected and _digest(source) != expected:
+            if expected and not matches_component_tree(source, destination.name, expected):
                 fail("restore_failed", component=source.name, phase="retention_integrity")
             os.replace(source, destination)
             _fsync_dir(source.parent)
             _fsync_dir(folder)
-        if not destination.exists() or expected and _digest(destination) != expected:
+        if not destination.exists() or expected and not matches_component_tree(destination, destination.name, expected):
             fail("restore_failed", component=destination.name, phase="retention_integrity")
     inventory = {p.name: _digest(p) for _, p, _ in rows}
+    # Do not seal a user's late addition into a future rollback/prune inventory.
+    transaction._check_skill_backups(retained=folder)
     descriptor = {"v": 1, "transaction": transaction.transaction_id, "pair": previous,
                   "external": external, "inventory": inventory,
                   "managed_labels": transaction.payload["managed_labels"],
                   "target_labels": transaction.payload["target_running_labels"]}
+    if transaction.payload['operation'] == 'host_product':
+        descriptor['replaced_by'] = transaction.payload['target_pair']
+        descriptor['target_labels'] = transaction.payload['previously_running_labels']
+        _verify_retained_host(root, folder, descriptor)
     path = folder / "retained.json"
     if path.exists() and _private(root, path) != descriptor:
         fail("restore_failed", component="retained", phase="inventory")
@@ -181,10 +245,18 @@ def prune(root):
 
 
 def _archive(transaction, folder):
+    archive_input(transaction.journal, folder)
+
+
+def archive_input(path, folder):
     from .transaction import _fsync_dir
+    from .skills import safe_path
+    safe_path(folder)
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-    archived = folder / transaction.journal.name
-    data = transaction.journal.read_bytes()
+    archived = folder / path.name
+    if archived.is_symlink() or path.is_symlink():
+        fail("path_invalid", component="incident", phase="archive")
+    data = path.read_bytes()
     if archived.exists():
         if archived.read_bytes() != data:
             fail("restore_failed", component="incident", phase="archive")
@@ -261,7 +333,7 @@ def compensate(transaction, *, error, list_running, list_present, stop_label, st
 
 
 def restore_retained(root, *, list_running, list_present, stop_label, start_label, fault=None):
-    from .app_host import installed_pair, verify_installed_pair
+    from .app_host import installed_pair, native_bundle, verify_installed_pair
     from .cli import _transaction_id
     from .transaction import Transaction, current_lock, pending_journals
 
@@ -269,8 +341,23 @@ def restore_retained(root, *, list_running, list_present, stop_label, start_labe
         fail("NATIVE_RECOVERY_REQUIRED", component="compensation", phase="prepare")
     state = load(root)
     folder, descriptor = retained(root, state)
+    host_changed = 'replaced_by' in descriptor
+    previous = descriptor['pair']
+    if host_changed:
+        _verify_retained_host(root, folder, descriptor)
+    elif any(row['destination'] == str(native_bundle(root)) for row in descriptor['external']):
+        fail('HOST_PRODUCT_MISMATCH', component='retained-host', phase='identity')
     active = installed_pair(root)
-    if active["release_id"] == descriptor["pair"]["release_id"] and active["manifest_sha256"] == descriptor["pair"]["manifest_sha256"]:
+    already_restored = active['release_id'] == previous['release_id'] and active['manifest_sha256'] == previous['manifest_sha256']
+    if host_changed:
+        # A package pin does not authorize a downgrade. Only a verified edge
+        # from the pair this transaction installed to its exact predecessor can.
+        if already_restored:
+            if active != {**previous, 'transaction_id': state.get('b')}:
+                fail('HOST_PRODUCT_MISMATCH', component='retained-host', phase='identity')
+        elif active != descriptor['replaced_by']:
+            fail('HOST_PRODUCT_MISMATCH', component='retained-host', phase='identity')
+    if already_restored:
         state.update(obligation="none", phase="closed",
                      result="restored" if state.get("obligation") in {"begin_b", "resume_b"} else state.get("result") or "noop")
         save(root, state)
@@ -315,6 +402,8 @@ def restore_retained(root, *, list_running, list_present, stop_label, start_labe
         source = stage / f"external-{i}" if row["name"] else None
         if source is not None:
             _clone(folder / row["name"], source)
+            if host_changed and _digest(source) != descriptor['inventory'].get(row['name']):
+                fail('restore_failed', component='retained-host', phase='stage')
         if destination == root / "config/native-app.json":
             receipt = _private(root, source)
             receipt["transaction_id"] = tx
@@ -323,8 +412,18 @@ def restore_retained(root, *, list_running, list_present, stop_label, start_labe
     from .logging import EventLogger
     logger = EventLogger(root, tx)
     logger.attempt = state.get('attempt', tx)
-    transaction = Transaction(root, tx, metadata["release_id"], operation="product",
+    transaction = Transaction(root, tx, metadata["release_id"], operation="host_product" if host_changed else "product",
                               target_manifest_sha256=metadata["manifest_sha256"], temporary_paths=[stage], fault=fault, logger=logger)
+    expected = {**previous, 'transaction_id': tx}
+
+    def verify_integrity():
+        pair = installed_pair(root, metadata=metadata)
+        if host_changed and pair != expected:
+            fail('HOST_PRODUCT_MISMATCH', component='retained-host', phase='stage')
+
+    def verify():
+        verify_installed_pair(root, expected if host_changed else installed_pair(root))
+
     # Transaction.commit revalidates destination paths against the native schema.
     state.update(obligation="resume_b")
     save(root, state)
@@ -335,8 +434,7 @@ def restore_retained(root, *, list_running, list_present, stop_label, start_labe
                            target_labels=descriptor["target_labels"], list_running=list_running,
                            list_present=list_present, stop_label=stop_label, start_label=start_label,
                            finalize_app=lambda: None, activation_preflight=lambda: None,
-                           restored_preflight=lambda: None, verify_integrity=lambda: installed_pair(root, metadata=metadata),
-                           verify=lambda: verify_installed_pair(root, installed_pair(root)),
+                           restored_preflight=lambda: None, verify_integrity=verify_integrity, verify=verify,
                            external_files=pairs)
     except BaseException as exc:
         state = load(root)

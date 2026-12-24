@@ -56,7 +56,8 @@ def run_child(command: list[str], *, context: NativeContext, timeout: float | No
               max_stdout: int | None = 1_048_576, cleanup_seconds: float = 10.0,
               environment: dict[str, str] | None = None, concurrent: bool = False,
               stop_event: Event | None = None, on_ready=None,
-              stream_output: bool = False) -> subprocess.CompletedProcess[bytes]:
+              on_start_released=None, stream_output: bool = False, service_fd: int | None = None,
+              service_slot: str | None = None) -> subprocess.CompletedProcess[bytes]:
     """Run the second Python with separate lifetime and cleanup descriptors.
 
     The child must use run_attached. A valid JSON result or process exit alone
@@ -94,6 +95,11 @@ def run_child(command: list[str], *, context: NativeContext, timeout: float | No
     deadline = time.monotonic() + timeout if timeout is not None else None
     cleanup_deadline: float | None = None
     clean = False
+    isolated = concurrent and context.lease_fd is not None and service_fd is not None
+
+    def mark(reason):
+        if not isolated:
+            context.mark_unclean(reason)
 
     def close_fd(fd: int) -> None:
         if fd in fds:
@@ -118,14 +124,20 @@ def run_child(command: list[str], *, context: NativeContext, timeout: float | No
                 "parent_pid": os.getpid(), "parent_run_id": context.run_id,
                 "lifetime_fd": life_r, "status_fd": status_w,
                 "lock_fd": context.lock_fd, "lock_mode": context.lock_mode}
+        if context.lease_fd is not None:
+            data["lease_fd"] = context.lease_fd
+        service_fd = context.service_fd if service_fd is None else service_fd
+        service_slot = context.service_slot if service_slot is None else service_slot
+        if service_fd is not None:
+            data.update(service_fd=service_fd, service_slot=service_slot)
         env = clean_environment(dict(os.environ if environment is None else environment))
         env[ENV_KEY] = json.dumps(data, separators=(",", ":"))
-        passed = (life_r, status_w) + ((context.lock_fd,) if context.lock_fd is not None else ())
+        passed = (life_r, status_w) + tuple(fd for fd in (context.lock_fd, context.lease_fd, service_fd) if fd is not None)
         child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, close_fds=True, pass_fds=passed, env=env)
         close_fd(life_r)
         close_fd(status_w)
-        identity = context.register(child)
+        identity = context.register(child, shared_failure=not isolated)
         record.update(child_identity=identity, phase="running")
         _write_record(record_path, record)
         # attach() cannot execute the operation before this durable identity.
@@ -135,6 +147,8 @@ def run_child(command: list[str], *, context: NativeContext, timeout: float | No
             if count <= 0:
                 raise NativeProtocolError("startup_short_write")
             token = token[count:]
+        if on_start_released is not None:
+            on_start_released()
         for stream, kind in ((child.stdout, "stdout"), (child.stderr, "stderr"), (status_r, "status")):
             fd = stream if isinstance(stream, int) else stream.fileno()
             os.set_blocking(fd, False)
@@ -163,7 +177,7 @@ def run_child(command: list[str], *, context: NativeContext, timeout: float | No
                         sys.stdout.buffer.write(chunk)
                         sys.stdout.buffer.flush()
                     elif max_stdout is not None and len(output) + len(chunk) > max_stdout:
-                        context.mark_unclean("child_protocol_invalid")
+                        mark("child_protocol_invalid")
                         stop(NativeProtocolError("child_output_limit"))
                     elif operation_error is None:
                         output.extend(chunk)
@@ -173,7 +187,7 @@ def run_child(command: list[str], *, context: NativeContext, timeout: float | No
                 else:
                     frame_buffer.extend(chunk)
                     if len(frame_buffer) > MAX_FRAME:
-                        context.mark_unclean("child_protocol_invalid")
+                        mark("child_protocol_invalid")
                         stop(NativeProtocolError("native_status_limit"))
                         frame_buffer.clear()
                         continue
@@ -197,7 +211,7 @@ def run_child(command: list[str], *, context: NativeContext, timeout: float | No
                             else:
                                 raise ValueError()
                         except (ValueError, KeyError, TypeError, NativeProtocolError):
-                            context.mark_unclean("child_protocol_invalid")
+                            mark("child_protocol_invalid")
                             stop(NativeProtocolError("child_protocol_invalid"))
         if child.poll() is not None:
             context.release(child)
@@ -206,16 +220,17 @@ def run_child(command: list[str], *, context: NativeContext, timeout: float | No
                  and not isinstance(operation_error, NativeProtocolError)
                  and (concurrent or context.clean))
         if not clean:
-            context.mark_unclean("child_cleanup_unconfirmed")
+            mark("child_cleanup_unconfirmed")
             raise NativeCleanupUnconfirmed("NATIVE_CLEANUP_UNCONFIRMED")
         if operation_error is not None:
             raise operation_error
         return subprocess.CompletedProcess(command, child.returncode, bytes(output), bytes(errors))
     except BaseException:
         if child is not None and not clean:
-            context.mark_unclean("child_cleanup_unconfirmed")
+            mark("child_cleanup_unconfirmed")
         raise
     finally:
+        prior_failure = sys.exc_info()[0] is not None
         if selector is not None:
             selector.close()
         for fd in tuple(fds):
@@ -230,5 +245,6 @@ def run_child(command: list[str], *, context: NativeContext, timeout: float | No
         try:
             _write_record(record_path, record)
         except BaseException:
-            context.mark_unclean("child_cleanup_unconfirmed")
-            raise
+            mark("child_cleanup_unconfirmed")
+            if not prior_failure:
+                raise

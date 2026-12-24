@@ -13,6 +13,7 @@ NSString * _Nullable ZSFileDigest(NSString *path, NSError **error);
 NSString * _Nullable ZSTreeDigest(NSString *path, NSError **error);
 // Product trees are larger than the small host bundle; keep each caller bounded.
 NSString * _Nullable ZSTreeDigestWithLimit(NSString *path, NSUInteger limit, NSError **error);
+BOOL ZSProductTreeMatches(NSString *path, NSString *component, NSString *expected, NSError **error);
 int ZSOpenLock(NSString *path, BOOL exclusive, NSError **error);
 int ZSOpenExistingLock(NSString *path, NSError **error);
 NSString *ZSClassify(NSArray<NSString *> *arguments);

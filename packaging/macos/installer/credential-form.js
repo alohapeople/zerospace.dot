@@ -94,7 +94,7 @@ function run(argv) {
     app.activateIgnoringOtherApps(true);
     var code = app.runModalForWindow(window);
     window.orderOut(null);
-    if (code !== 1) return '{}';
+    if (Number(code) !== 1) return '{}';
     return JSON.stringify({url: ObjC.unwrap(url.stringValue), identity: ObjC.unwrap(identity.stringValue),
                            secret: ObjC.unwrap(secret.stringValue)});
 }

@@ -15,18 +15,18 @@ REGISTRY = ".codex-global-state.sqlite"
 PROJECTS = "local-projects"
 LINKS = "app-server-project-id-by-legacy-project-id-by-host"
 MESSAGES = {
-    "desktop_registry_unreadable": "ZeroSpace no pudo leer el registro de proyectos de Codex. Actualiza ZeroSpace y vuelve a intentarlo.",
-    "codex_project_ambiguous": "Revisa los proyectos duplicados de esta carpeta en Codex y vuelve a intentarlo.",
-    "codex_trust_pending": "Confía en la carpeta de ZeroSpace en Codex para continuar.",
-    "codex_trust_denied": "Codex denegó la confianza para esta carpeta. Revísala en Codex y reanuda la preparación con ZeroSpace Doctor.",
-    "codex_trust_cancelled": "Se canceló la confirmación de la carpeta en Codex. Reanuda la preparación con ZeroSpace Doctor.",
-    "codex_unavailable": "Abre Codex y reanuda la preparación con ZeroSpace Doctor.",
-    "codex_starting": "Codex no terminó de arrancar. Cuando esté listo, reanuda la preparación con ZeroSpace Doctor.",
-    "codex_login_required": "Inicia sesión en Codex y reanuda la preparación con ZeroSpace Doctor.",
-    "codex_login_unverified": "Comprueba el inicio de sesión en Codex y reanuda la preparación con ZeroSpace Doctor.",
-    "codex_restart_required": "Reinicia Codex manualmente y reanuda la preparación con ZeroSpace Doctor.",
-    "codex_reload_unverified": "ZeroSpace aún no pudo comprobar la recarga de Codex. Reanuda la preparación con ZeroSpace Doctor.",
-    "codex_harness_unavailable": "El gateway de ZeroSpace aún no está activo en Codex. Completa su preparación y reanuda la instalación con ZeroSpace Doctor.",
+    "desktop_registry_unreadable": "ZeroSpace could not read the Codex project registry. Update ZeroSpace and try again.",
+    "codex_project_ambiguous": "Check for duplicate projects for this folder in Codex and try again.",
+    "codex_trust_pending": "Trust the ZeroSpace folder in Codex to continue.",
+    "codex_trust_denied": "Codex denied trust for this folder. Review it in Codex, then resume setup with ZeroSpace Doctor.",
+    "codex_trust_cancelled": "Folder trust confirmation was canceled in Codex. Resume setup with ZeroSpace Doctor.",
+    "codex_unavailable": "Open Codex, then resume setup with ZeroSpace Doctor.",
+    "codex_starting": "Codex has not finished starting. When it is ready, resume setup with ZeroSpace Doctor.",
+    "codex_login_required": "Sign in to Codex, then resume setup with ZeroSpace Doctor.",
+    "codex_login_unverified": "Check that you are signed in to Codex, then resume setup with ZeroSpace Doctor.",
+    "codex_restart_required": "Restart Codex manually, then resume setup with ZeroSpace Doctor.",
+    "codex_reload_unverified": "ZeroSpace has not verified that Codex reloaded. Resume setup with ZeroSpace Doctor.",
+    "codex_harness_unavailable": "The ZeroSpace gateway is not active in Codex yet. Finish setting it up, then resume installation with ZeroSpace Doctor.",
 }
 
 

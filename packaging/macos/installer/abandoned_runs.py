@@ -2,9 +2,12 @@
 import hashlib
 import json
 import os
+import plistlib
 import re
 import stat
+import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
@@ -135,15 +138,23 @@ def _resident_worker_gone(root, identity):
     return False
 
 
+def _unknown_crash(parent, state):
+    return parent["phase"] == "unclean" and parent["child_exit"] is None and state.get("error") == "supervisor_failed"
+
+
 def _stopped_group(records, parent, state, host, child, boot, expected, source, root):
     # After launchd removes the launcher, macOS can reparent the supervisor to PID 1.
-    resident_stop = parent['phase'] == 'unclean'
+    crashed = _unknown_crash(parent, state)
+    resident_stop = parent['phase'] == 'unclean' and not crashed
     observed = state.get('identity')
     if (state.get('version') != 1 or state.get('run_id') != parent['run_id']
-            or observed not in (child, dict(child, ppid=1)) or state.get('error') is not None
+            or observed not in (child, dict(child, ppid=1))
+            or state.get('error') != ('supervisor_failed' if crashed else None)
             or parent['boot_id'] != boot or parent['host_source_sha256'] != source
+            or (crashed and boot != app_host.boot_id())
             or parent['child_exit'] != (1 if resident_stop else None) or parent['cleanup_confirmed']
             or (host['executable'], child['executable']) != expected
+            or host['pid'] == child['pid']
             or not all(app_host.valid_identity(v) and app_host.process_gone(v) for v in (host, child))):
         _refuse()
     rows = state.get('services')
@@ -158,15 +169,15 @@ def _stopped_group(records, parent, state, host, child, boot, expected, source, 
         if not isinstance(row, dict):
             _refuse()
         value = row.get('identity')
-        lost_worker = resident_stop and name == 'automation'
-        if lost_worker and not _resident_worker_gone(root, value):
-            _refuse()
-        if (row.get('state') != ('unclean' if lost_worker else 'stopped')
-                or row.get('cleanup_confirmed') is not (not lost_worker)
-                or (not lost_worker and type(row.get('exit_code')) is not int)
-                or row.get('exit_code') != (None if lost_worker else 0)
+        resident_worker = resident_stop and name == 'automation'
+        drained = not (crashed or resident_worker)
+        if (row.get('state') != ('stopped' if drained else 'unclean')
+                or row.get('cleanup_confirmed') is not drained
+                or (drained and type(row.get('exit_code')) is not int)
+                or row.get('exit_code') != (0 if drained else None)
                 or not app_host.valid_identity(value) or value['pid'] in seen_pids
-                or value['ppid'] != child['pid'] or not app_host.process_gone(value)):
+                or value['ppid'] != child['pid'] or not app_host.process_gone(value)
+                or (resident_worker and not _resident_worker_gone(root, value))):
             _refuse()
         seen_pids.add(value['pid'])
         if name == 'whatsapp_node':
@@ -174,8 +185,10 @@ def _stopped_group(records, parent, state, host, child, boot, expected, source, 
                 _refuse()
             continue
         record = controls.pop(row.get('run_id'), None)
-        if (not record or record['role'] != 'channel_control' or record['phase'] != ('unclean' if lost_worker else 'clean')
-                or record['cleanup_confirmed'] is not (not lost_worker) or record['child_exit'] != (1 if lost_worker else 0)
+        phase = 'running' if crashed else 'unclean' if resident_worker else 'clean'
+        exit_code = None if crashed else 1 if resident_worker else 0
+        if (not record or record['role'] != 'channel_control' or record['phase'] != phase
+                or record['cleanup_confirmed'] is not drained or record['child_exit'] != exit_code
                 or record['boot_id'] != boot or record['host_source_sha256'] != source
                 or record['host_identity'] != host or record['child_identity'] != value
                 or value['executable'] != expected[1]):
@@ -183,6 +196,71 @@ def _stopped_group(records, parent, state, host, child, boot, expected, source, 
     if controls:
         _refuse()
     return parent
+
+
+def _independent_gateway(root, pid, command=None):
+    """The only live exemption is the proven owner of the gateway job."""
+    from .cli import _launchagent_dir, _launchctl, _test_mode
+    from zerospace_models import registration
+    label = registration.LABEL
+    node = root / "toolchain/node/bin/node"
+    server = root / "app/model-gateway/src/server.mjs"
+    if command is not None and command != f"{node} {server}":
+        return False
+    test = _test_mode()
+    plist = _launchagent_dir(test) / f"{label}.plist"
+    marker = root / "state/model-gateway/bridge.pid"
+    try:
+        marker_pid = registration.private_file(marker, 64).decode('ascii').strip()
+        form, _ = registration.read_agent(root, Path.home(), plist)
+        if not form or marker_pid != str(pid):
+            return False
+        native = app_host.lifetime_module()
+        identity = native.process_identity(pid)
+        if identity['pid'] != pid or identity['uid'] != os.getuid() or identity['executable'] != str(node.resolve(strict=True)):
+            return False
+        job = subprocess.run([_launchctl(test_mode=test), 'print', f'gui/{os.getuid()}/{label}'],
+                             text=True, capture_output=True, timeout=5, check=False)
+        arguments = registration.spec(root, Path.home(), form)['ProgramArguments']
+        observed = registration.read_job(job, plist=plist, arguments=arguments)
+        return bool(observed and observed.pid == pid and native.same_process(identity))
+    except (OSError, KeyError, ValueError, subprocess.SubprocessError, registration.RegistrationError,
+            app_host.lifetime_module().NativeProtocolError):
+        return False
+
+
+def _legacy_processes_clear(root):
+    """The pre-lease format needs independent process and open-file evidence."""
+    import tomllib
+    try:
+        config = tomllib.loads((root / "config/messaging.toml").read_text())
+        whatsapp = config.get("channels", {}).get("whatsapp", {})
+        configured = whatsapp.get("runtime_root")
+        # A previous daemon can leave these markers even after deactivation.
+        runtime = Path(configured) if configured else root / "state/whatsapp"
+        if not runtime.is_absolute() or any(path.is_symlink() for path in (runtime, *runtime.parents)):
+            return False
+        process_table = subprocess.run(["/bin/ps", "-axww", "-o", "pid=,command="],
+                                       text=True, capture_output=True, timeout=5, check=True).stdout
+        executable = str(root / "toolchain")
+        for line in process_table.splitlines():
+            pid, _, command = line.strip().partition(" ")
+            if (pid.isdigit() and int(pid) != os.getpid()
+                    and command.lstrip().startswith((executable + "/", str(root / "app") + "/"))
+                    and not _independent_gateway(root, int(pid), command.lstrip())):
+                return False
+        files = [path for path in (runtime / "runtime.lock", runtime / "auth/auth.lock")
+                 if path.exists() or path.is_symlink()]
+        if not files:
+            return True
+        if any(path.is_symlink() or not path.is_file() for path in files):
+            return False
+        opened = subprocess.run(["/usr/sbin/lsof", "-nP", "-t", "--", *map(str, files)],
+                                text=True, capture_output=True, timeout=5)
+        return opened.returncode == 1 and not opened.stdout.strip() and not opened.stderr.strip()
+    except (OSError, KeyError, ValueError, TypeError, AttributeError, plistlib.InvalidFileException,
+            app_host.lifetime_module().NativeProtocolError, subprocess.SubprocessError):
+        return False
 
 
 def _group(records, state, *, root, expected=None, source=None):
@@ -325,10 +403,11 @@ def _live_group(root, records, state, receipt, jobs, describe_live):
         _refuse()
 
 
-def recover(root: Path, *, raw_jobs, bootout, validate_plist, describe_live=None):
+def recover(root: Path, *, raw_jobs, bootout, validate_plist, describe_live=None, legacy_clear=_legacy_processes_clear,
+            independent_job=lambda label, pid: False):
     """Archive, never relabel, one abandoned supervisor cohort under existing exclusive locks."""
     native = app_host.lifetime_module()
-    all_records = app_host.service_records(root, None)
+    all_records = [row for row in app_host.service_records(root, None) if row["schema_version"] == 1]
     active = [r for r in all_records if not (r['phase'] == 'clean' and r['cleanup_confirmed'])]
     status = root / 'state/services/status.json'
     if not active and not status.exists():
@@ -346,14 +425,31 @@ def recover(root: Path, *, raw_jobs, bootout, validate_plist, describe_live=None
         _refuse()
     snapshot = status.read_bytes()
     jobs = raw_jobs(20.0)
-    if jobs.get('com.alohapeople.zerospace.mail', 0) > 0:
+    label = 'com.alohapeople.zerospace.mail'
+    if jobs.get(label, 0) > 0:
         describe_live = describe_live or (lambda label,pid: app_host.describe_job(root,label,pid,loaded=True))
+        # R234 can be between launchd retries. Only wait for a verified launcher
+        # whose active records all name dead processes. Never stop a live one.
+        deadline = time.monotonic() + 5
+        while (pid := jobs.get(label, 0)) > 0:
+            owner = describe_live(label, pid)
+            if owner.get('verified'):
+                break
+            if (not owner.get('launcher_verified') or not active or not all(
+                    app_host.process_gone(identity) for row in active
+                    for identity in (row['host_identity'], row['child_identity']) if identity)
+                    or time.monotonic() >= deadline):
+                _refuse()
+            time.sleep(.1)
+            jobs = raw_jobs(max(.1, deadline-time.monotonic()))
+    if jobs.get(label, 0) > 0:
         _live_group(root, active, state, receipt, jobs, describe_live)
         # No mutation on this path. Reject changes instead of making the next
         # recovery step rely on an observation of another cohort.
         if status.read_bytes() != snapshot or native._private_json(status) != state:
             _refuse()
-        current = [r for r in app_host.service_records(root,None) if not (r['phase']=='clean' and r['cleanup_confirmed'])]
+        current = [r for r in app_host.service_records(root,None) if r["schema_version"] == 1
+                   and not (r['phase']=='clean' and r['cleanup_confirmed'])]
         if sorted(current,key=lambda r:r['run_id']) != sorted(active,key=lambda r:r['run_id']) or raw_jobs(20.0) != jobs:
             _refuse()
         _live_group(root,current,state,receipt,jobs,describe_live)
@@ -407,17 +503,22 @@ def recover(root: Path, *, raw_jobs, bootout, validate_plist, describe_live=None
         if held is None or app_host._live_mail_workers() != []:
             _refuse()
         _group(records, state, root=root, expected=app_host._expected_executables(root), source=receipt['host_source_sha256'])
+        crashed = _unknown_crash(parent, state)
+        if crashed and not legacy_clear(root):
+            _refuse()
         if status.read_bytes() != snapshot:
             _refuse()
         jobs = raw_jobs(20.0)
-        if any(pid > 0 for pid in jobs.values()):
+        if any(pid > 0 and not independent_job(job, pid) for job, pid in jobs.items()):
             _refuse()
-        label = 'com.alohapeople.zerospace.mail'
         if label in jobs:
             validate_plist()
             bootout(label)
-            if label in raw_jobs(20.0):
+            after = raw_jobs(20.0)
+            if label in after or any(pid > 0 and not independent_job(job, pid) for job, pid in after.items()):
                 _refuse()
+        if crashed and not legacy_clear(root):
+            _refuse()
         app_host._ensure_private_dir(directory)
         archived_snapshot = directory / (parent['run_id'] + '.snapshot')
         if archived_snapshot.exists():

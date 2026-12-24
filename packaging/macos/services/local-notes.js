@@ -12,7 +12,7 @@ function execute(q) {
     }
     if (q.operation === 'containers') {
         for (const account of app.accounts()) collect(account.folders,account,0);
-        return {ok:true,containers,system_default:app.defaultAccount().defaultFolder().id()};
+        return {ok:true,mac_write_protocol:1,containers,system_default:app.defaultAccount().defaultFolder().id()};
     }
     if (!Array.isArray(q.container_ids) || !q.container_ids.length) return fail('container_not_selected_or_available');
     function row(note, body) {
@@ -53,11 +53,6 @@ function execute(q) {
         if (!q.container_ids.includes(q.container_id)) return fail('container_not_selected');
         if (!fields.body) return fail('body_required');
         const folder=app.folders.byId(q.container_id);
-        if (q.absent_title) {
-            for (const id of q.search_container_ids || q.container_ids) {
-                if (app.folders.byId(id).notes.name().some(title=>title === q.absent_title)) return fail('note_changed');
-            }
-        }
         note=app.Note({body:fields.body});folder.notes.push(note);
     } else if (q.operation === 'update') {
         // Replacing HTML could lose embedded files. Never silently destroy them.

@@ -1,4 +1,4 @@
-"""Selección persistida; consultar o transcribir nunca descarga recursos."""
+"""Saved audio selection; querying or transcribing never downloads assets."""
 from __future__ import annotations
 import json
 import os
@@ -32,7 +32,7 @@ ENGINES = ("apple", "whisper")
 
 
 def selected_audio(root: Path) -> dict | None:
-    """Selección persistida: locale y motor. Sin clave de motor, la configuración anterior es Apple."""
+    """Read the saved locale and engine. Older configurations without an engine use Apple."""
     try:
         value = read_object(root / "config/audio.json")
     except FileNotFoundError:
@@ -50,7 +50,7 @@ def selected_locale(root: Path) -> str | None:
 
 
 def model_installed(root: Path) -> bool:
-    """El reconocimiento Whisper solo necesita el modelo; la conversión se resuelve aparte."""
+    """Check Whisper's model only; audio conversion is handled separately."""
     model = root / MODEL_RELATIVE
     return (not model.is_symlink() and (model / "config.json").is_file()
             and ((model / "weights.safetensors").is_file() or (model / "weights.npz").is_file()))
@@ -87,21 +87,21 @@ def installation_root(model_path: str | None) -> Path | None:
 
 
 def configured_adapter(model_path: str | None) -> NativeAudio | None:
-    """Adaptador nativo para convertir y, con motor Apple, reconocer. None conserva la ruta anterior."""
+    """Use the native adapter for conversion and for Apple recognition. None keeps the previous path."""
     root = installation_root(model_path)
     if root is None:
-        return None  # Compatible con instalaciones anteriores.
+        return None  # Keep compatibility with older installations.
     selection = selected_audio(root)
     adapter = installed_adapter(root, selection["locale"] if selection else None)
     if selection and selection["engine"] == "whisper":
-        return adapter  # Conversión nativa; el reconocimiento lo hace Whisper.
+        return adapter  # Native conversion; Whisper handles recognition.
     if adapter.capabilities().get("available") is not True:
         return None
     return adapter
 
 
 def configured_engine(model_path: str | None) -> tuple[str, str | None]:
-    """Motor y locale persistidos; sin instalación o selección, Apple automático como hasta ahora."""
+    """Return the saved engine and locale, or use Apple automatic mode without a saved selection."""
     root = installation_root(model_path)
     selection = selected_audio(root) if root is not None else None
     return (selection["engine"], selection["locale"]) if selection else ("apple", None)

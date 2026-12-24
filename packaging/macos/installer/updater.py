@@ -85,7 +85,7 @@ def _start(root, source, pin, *, test_mode=False, delay_seconds=0):
     if test_mode:
         env.update({k: v for k, v in os.environ.items() if k.startswith("ZEROSPACE_TEST_") or k == "ZEROSPACE_INSTALL_TEST_MODE"})
     args = ["/bin/sh", "-c", shell, "zerospace-update", str(jobdir), ctl, target,
-            str(root / "toolchain/python/bin/python3.13"), "-B", "-I", "-s", "-E",
+            str(root / "toolchain/python/bin/python3.13"), "-B", "-X", "pycache_prefix=/dev/null", "-I", "-s", "-E",
             str(Path(sys.argv[0]).resolve()), "update-worker", str(root), source, pin, str(delay_seconds)]
     plist = jobdir / "update.plist"
     try:

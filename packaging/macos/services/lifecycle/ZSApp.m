@@ -5,6 +5,7 @@
 #import <Security/Security.h>
 #import <Security/AuthSession.h>
 #include <sys/file.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <spawn.h>
@@ -18,8 +19,11 @@
 #include <string.h>
 #include <math.h>
 #include <arpa/inet.h>
+#include <os/log.h>
 
 #ifdef ZS_ENTRY_FIXTURE
+// The entry test never runs the licensed production service.
+int ZSLicenseMain(int argc, const char *argv[]) { (void)argc; (void)argv; return 2; }
 extern pid_t ZSFixtureWaitpid(pid_t child, int *status, int options);
 extern int ZSFixtureExecv(const char *path, char *const values[]);
 #define ZSExecv ZSFixtureExecv
@@ -98,7 +102,13 @@ static double VersionClock(NSString *root, BOOL wall) {
 #endif
     return wall?NSDate.date.timeIntervalSince1970:Monotonic();
 }
-static int Failure(NSString *code, int status) { fprintf(stderr,"%s\n",code.UTF8String); return status; }
+static BOOL SupervisorCommand=NO;
+static NSString *LastFailure=nil;
+static int Failure(NSString *code, int status) {
+    if (SupervisorCommand) LastFailure=code;
+    else fprintf(stderr,"%s\n",code.UTF8String);
+    return status;
+}
 
 static OSStatus MessagesAutomation(NSString *root, BOOL request) {
 #ifdef ZS_ENTRY_FIXTURE
@@ -227,7 +237,7 @@ static NSDictionary *ValidateLocalPair(NSString *root, NSString *bundle, BOOL pr
     for (NSString *name in @[@"app",@"bin",@"toolchain"]) {
         id component=metadata[@"installed_components"][name];
         if (!Object(component) || ![component[@"path"] isEqual:name] || !Hash(component[@"sha256"]) ||
-            ![ZSTreeDigestWithLimit([root stringByAppendingPathComponent:name],100000,error) isEqual:component[@"sha256"]]) {
+            !ZSProductTreeMatches([root stringByAppendingPathComponent:name],name,component[@"sha256"],error)) {
             ZSSetError(error,@"HOST_PRODUCT_MISMATCH"); return nil;
         }
     }
@@ -432,15 +442,63 @@ static BOOL RecordedProcessGone(NSDictionary *owner) {
     return current && !ZSSameBirth(current,owner);
 }
 
-static BOOL ArchiveDeadCLI(NSString *path, NSDictionary *record, NSError **error) {
+static BOOL ArchiveDeadRun(NSString *path, NSDictionary *record, NSError **error) {
     NSString *archive=[[path.stringByDeletingLastPathComponent stringByDeletingLastPathComponent]
                        stringByAppendingPathComponent:@"recovered-runs"];
     if (!ZSPrivateDirectory(archive,YES,error)) return NO;
     NSString *target=[archive stringByAppendingPathComponent:[record[@"run_id"] stringByAppendingString:@".record"]];
+    if (record[@"lease"]) {
+        NSString *certificate=[target stringByAppendingString:@".json"];
+        NSString *digest=ZSFileDigest(path,error);
+        if (!digest && [ZSReadObject(target,65536,NULL) isEqual:record]) return YES;
+        if (!digest || !ZSWriteObject(certificate,@{@"kind":@"abandoned_run",@"sha256":digest,
+            @"run_id":record[@"run_id"],@"child_exit":record[@"child_exit"],@"archived_at":UTC()},error)) return NO;
+        if ([ZSReadObject(target,65536,NULL) isEqual:record] && [ZSFileDigest(target,NULL) isEqual:digest] &&
+            [ZSReadObject(path,65536,NULL) isEqual:record] && !unlink(path.fileSystemRepresentation)) return YES;
+    }
     if (!renamex_np(path.fileSystemRepresentation,target.fileSystemRepresentation,RENAME_EXCL)) return YES;
     // Another shared admission may already have archived the same record.
     struct stat st;
     return lstat(path.fileSystemRepresentation,&st)<0 && errno==ENOENT && [ZSReadObject(target,65536,NULL) isEqual:record];
+}
+
+static NSString *RunLeasePath(NSString *root, NSString *run) {
+    return [[root stringByAppendingPathComponent:@"state/native-app/run-leases"]
+        stringByAppendingPathComponent:[run stringByAppendingString:@".lock"]];
+}
+
+// st_dev can change across restarts, so it only identifies a lease of the current boot.
+static BOOL RunLeaseIdentity(int fd, NSDictionary *lease, BOOL earlierBoot) {
+    struct stat st; struct statfs volume;
+    return !fstat(fd,&st) && S_ISREG(st.st_mode) && st.st_uid==getuid() && (st.st_mode&07777)==0600 &&
+        !fstatfs(fd,&volume) && (volume.f_flags&MNT_LOCAL) &&
+        (!lease || ((earlierBoot || [lease[@"device"] isEqual:@(st.st_dev)]) && [lease[@"inode"] isEqual:@(st.st_ino)]));
+}
+
+// Return -1 for missing/unproved evidence, 0 for a live execution, 1 for an
+// exclusive descriptor the caller must hold until it finishes recovery.
+static int ProbeRunLease(NSString *root, NSDictionary *record, int *descriptor) {
+    NSDictionary *lease=record[@"lease"];
+    if (!Keys(lease,@[@"run_id",@"device",@"inode"]) || !Text(lease[@"run_id"]) ||
+        ![[[[NSUUID alloc] initWithUUIDString:lease[@"run_id"]] UUIDString].lowercaseString isEqual:lease[@"run_id"]] ||
+        (![record[@"role"] isEqual:@"channel_control"] && ![lease[@"run_id"] isEqual:record[@"run_id"]])) return -1;
+    NSString *path=RunLeasePath(root,lease[@"run_id"]);
+    if (!ZSPrivateDirectory(path.stringByDeletingLastPathComponent,NO,NULL)) return -1;
+    int fd=open(path.fileSystemRepresentation,O_RDWR|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
+    if (fd<0) return -1;
+    // A later boot session ended every process of the record. The lock must still be free.
+    NSString *boot=ZSBootID();
+    if (!RunLeaseIdentity(fd,lease,boot.length && ![record[@"boot_id"] isEqual:boot])) { close(fd);return -1; }
+    if (flock(fd,LOCK_EX|LOCK_NB)) {
+        int saved=errno;
+        close(fd);
+        return saved==EWOULDBLOCK ? 0 : -1;
+    }
+    struct stat observed, opened;
+    if (lstat(path.fileSystemRepresentation,&observed) || fstat(fd,&opened) ||
+        observed.st_dev!=opened.st_dev || observed.st_ino!=opened.st_ino) { close(fd);return -1; }
+    *descriptor=fd;
+    return 1;
 }
 
 static BOOL RunWriteTemporary(NSString *name) {
@@ -451,16 +509,37 @@ static BOOL RunWriteTemporary(NSString *name) {
     return [run.UUIDString.lowercaseString isEqual:parts[1]] && [write.UUIDString isEqual:parts[3]];
 }
 
+static void RetireReleasedLeases(NSString *root, NSSet *referenced) {
+    NSString *directory=[root stringByAppendingPathComponent:@"state/native-app/run-leases"];
+    if (!ZSPrivateDirectory(directory,NO,NULL)) return;
+    NSUInteger retired=0;
+    for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:directory error:NULL]) {
+        if (retired>=64) break;
+        if (![name.pathExtension isEqual:@"lock"]) continue;
+        NSString *run=name.stringByDeletingPathExtension;
+        if ([referenced containsObject:run] || ![[[[NSUUID alloc] initWithUUIDString:run] UUIDString].lowercaseString isEqual:run]) continue;
+        NSString *path=[directory stringByAppendingPathComponent:name];
+        int fd=open(path.fileSystemRepresentation,O_RDWR|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
+        if (fd<0) continue;
+        struct stat opened, observed;
+        if (RunLeaseIdentity(fd,nil,NO) && !fstat(fd,&opened) && (time(NULL)-opened.st_mtime)>86400 &&
+            !flock(fd,LOCK_EX|LOCK_NB) && !lstat(path.fileSystemRepresentation,&observed) &&
+            opened.st_dev==observed.st_dev && opened.st_ino==observed.st_ino && !unlink(path.fileSystemRepresentation)) retired++;
+        close(fd);
+    }
+}
+
 static BOOL RunsPermitAdmission(NSString *root, NSString *bundle, NSString *role, NSString *lockMode, NSDictionary *receipt, NSError **error) {
     NSString *directory=[root stringByAppendingPathComponent:@"state/native-app/runs"];
     if (!ZSPrivateDirectory(directory,YES,error)) return NO;
     NSArray *names=[[NSFileManager defaultManager] contentsOfDirectoryAtPath:directory error:error];
     if (!names) { ZSSetError(error,@"NATIVE_OWNER_UNCERTAIN"); return NO; }
-    NSMutableArray *active=[NSMutableArray array];
+    NSMutableArray *active=[NSMutableArray array], *clean=[NSMutableArray array];
+    NSMutableSet *referenced=[NSMutableSet set];
     NSUInteger count=0;
     for (NSString *name in names) {
         if (RunWriteTemporary(name)) continue;
-        if (++count>512) { ZSSetError(error,@"NATIVE_OWNER_UNCERTAIN"); return NO; }
+        if (++count>8192) { ZSSetError(error,@"RUN_RECORD_UNREADABLE"); return NO; }
         NSString *path=[directory stringByAppendingPathComponent:name];
         NSDictionary *record=ZSReadObject(path,65536,NULL);
         struct stat st;
@@ -468,13 +547,41 @@ static BOOL RunsPermitAdmission(NSString *root, NSString *bundle, NSString *role
         if (!record && lstat(path.fileSystemRepresentation,&st)<0 && errno==ENOENT) continue;
         NSArray *keys=@[@"schema_version",@"run_id",@"boot_id",@"role",@"host_identity",@"child_identity",
                         @"host_source_sha256",@"phase",@"cleanup_confirmed",@"child_exit",@"updated_at"];
-        if (!Keys(record,keys) || !One(record[@"schema_version"]) || !Text(record[@"run_id"]) ||
+        BOOL leased=[record[@"schema_version"] isEqual:@2] && Keys(record,[keys arrayByAddingObject:@"lease"]);
+        if ((!leased && !(Keys(record,keys) && One(record[@"schema_version"]))) || !Text(record[@"run_id"]) ||
             ![[record[@"run_id"] stringByAppendingString:@".json"] isEqual:name] ||
             ![[NSUUID alloc] initWithUUIDString:record[@"run_id"]] || !Text(record[@"boot_id"]) ||
             ![@[@"cli",@"imessage",@"whatsapp_bridge",@"mail",@"channel_control"] containsObject:record[@"role"]]) {
-            ZSSetError(error,@"NATIVE_OWNER_UNCERTAIN"); return NO;
+            ZSSetError(error,@"RUN_RECORD_UNREADABLE"); return NO;
         }
-        if ([record[@"phase"] isEqual:@"clean"] && [record[@"cleanup_confirmed"] isEqual:@YES]) continue;
+        BOOL completed=[record[@"phase"] isEqual:@"clean"] && [record[@"cleanup_confirmed"] isEqual:@YES];
+        if (leased && !Object(record[@"lease"])) { ZSSetError(error,@"RUN_RECORD_UNREADABLE");return NO; }
+        if (leased && Text(record[@"lease"][@"run_id"])) [referenced addObject:record[@"lease"][@"run_id"]];
+        if (completed && (!leased || [record[@"role"] isEqual:@"channel_control"])) {
+            [clean addObject:record];continue;
+        }
+        if (leased) {
+            if (![record[@"host_source_sha256"] isEqual:receipt[@"host_source_sha256"]]) {
+                ZSSetError(error,@"HOST_PRODUCT_MISMATCH");return NO;
+            }
+            int leaseFD=-1;
+            int alive=ProbeRunLease(root,record,&leaseFD);
+            if (alive==1) {
+                BOOL moved=completed || ArchiveDeadRun(path,record,error);
+                close(leaseFD);
+                if (!moved) { ZSSetError(error,@"STATE_UNWRITABLE");return NO; }
+                if (completed) [clean addObject:record];
+                continue;
+            }
+            if (alive==0) {
+                if (![role isEqual:@"cli"] && [record[@"role"] isEqual:role]) {
+                    ZSSetError(error,@"NATIVE_BUSY");return NO;
+                }
+                continue;
+            }
+            if (lstat(path.fileSystemRepresentation,&st)<0 && errno==ENOENT) continue;
+            ZSSetError(error,@"RUN_RECORD_UNREADABLE");return NO;
+        }
         NSDictionary *host=record[@"host_identity"], *child=record[@"child_identity"];
         if (![record[@"boot_id"] isEqual:ZSBootID()] ||
             ![record[@"host_source_sha256"] isEqual:receipt[@"host_source_sha256"]] ||
@@ -493,7 +600,7 @@ static BOOL RunsPermitAdmission(NSString *root, NSString *bundle, NSString *role
         if (!ZSSameProcess(host) || !ZSSameProcess(child)) {
             if (lockMode && unfinishedCLI && [child[@"ppid"] isEqual:host[@"pid"]] &&
                 ![host[@"pid"] isEqual:child[@"pid"]] && RecordedProcessGone(host) && RecordedProcessGone(child) &&
-                ArchiveDeadCLI(path,record,error)) continue;
+                ArchiveDeadRun(path,record,error)) continue;
             ZSSetError(error,@"NATIVE_OWNER_UNCERTAIN"); return NO;
         }
         if (![role isEqual:@"cli"] && [record[@"role"] isEqual:role]) {
@@ -512,6 +619,15 @@ static BOOL RunsPermitAdmission(NSString *root, NSString *bundle, NSString *role
         }
         if (!parentFound) { ZSSetError(error,@"NATIVE_OWNER_UNCERTAIN"); return NO; }
     }
+    [clean sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"updated_at" ascending:NO]]];
+    NSString *cutoff=[[[NSISO8601DateFormatter alloc] init] stringFromDate:[NSDate dateWithTimeIntervalSinceNow:-604800]];
+    for (NSUInteger index=0; index<clean.count; index++) {
+        NSDictionary *record=clean[index];
+        if (index<64 && (!Text(record[@"updated_at"]) || [record[@"updated_at"] compare:cutoff]!=NSOrderedAscending)) continue;
+        NSString *path=[directory stringByAppendingPathComponent:[record[@"run_id"] stringByAppendingString:@".json"]];
+        if ([ZSReadObject(path,65536,NULL) isEqual:record]) unlink(path.fileSystemRepresentation);
+    }
+    RetireReleasedLeases(root,referenced);
     return YES;
 }
 
@@ -531,6 +647,74 @@ static NSDictionary *ChildEnvironment(NSString *root) {
 static volatile sig_atomic_t RequestedSignal=0;
 static void RequestStop(int number) { RequestedSignal=number; }
 static void CloseFD(int *fd) { if (*fd>=0) { close(*fd); *fd=-1; } }
+
+static void AnnounceServiceIncident(NSDictionary *incident) {
+    BOOL recovered=[incident[@"state"] isEqual:@"recovered"];
+    os_log_error(OS_LOG_DEFAULT,"ZeroSpace recovery: %{public}@ %{public}@",incident[@"state"],incident[@"reason"]);
+    @try {
+        NSUserNotification *note=[NSUserNotification new];
+        note.title=@"ZeroSpace";
+        note.informativeText=recovered?@"The ZeroSpace supervisor has recovered. Check services in Doctor.":
+            @"ZeroSpace needs attention. Open Doctor for details.";
+        [NSUserNotificationCenter.defaultUserNotificationCenter deliverNotification:note];
+    } @catch (NSException *exception) {
+        os_log_error(OS_LOG_DEFAULT,"ZeroSpace recovery: local notification unavailable");
+    }
+}
+
+static NSDictionary *PendingServiceIncident=nil;
+static NSTimeInterval LastIncidentWrite=0;
+
+static int OpenIncidentLock(NSString *directory) {
+    return ZSPrivateDirectory(directory,NO,NULL)?
+        ZSOpenLock([directory stringByAppendingPathComponent:@".incident.lock"],YES,NULL):-1;
+}
+
+static void FlushServiceIncident(NSString *root) {
+    NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
+    if (!PendingServiceIncident || now-LastIncidentWrite<30) return;
+    LastIncidentWrite=now;
+    NSString *directory=[root stringByAppendingPathComponent:@"state/native-app"];
+    int lock=OpenIncidentLock(directory);
+    if (lock<0) return;
+    if (ZSWriteObject([directory stringByAppendingPathComponent:@"service-incident.json"],PendingServiceIncident,NULL))
+        PendingServiceIncident=nil;
+    CloseFD(&lock);
+}
+
+static NSUInteger ServiceIncident(NSString *root, NSString *reason, BOOL recovered) {
+    // Keep the first cause when the product's volume cannot store a record.
+    // The launcher bounds fallback attempts across launches via ThrottleInterval.
+    static NSString *announced=nil;
+    NSArray *known=@[@"STATE_UNWRITABLE",@"STATE_SPACE_EXHAUSTED",@"STATE_PERMISSION_DENIED",@"STATE_READ_ONLY",
+        @"RUN_RECORD_UNREADABLE",@"NATIVE_OWNER_UNCERTAIN",
+        @"HOST_PRODUCT_MISMATCH",@"UPDATE_IN_PROGRESS",@"supervisor_failed",@"service_retrying"];
+    if (!recovered && ![known containsObject:reason?:@""]) reason=@"supervisor_failed";
+    NSString *directory=[root stringByAppendingPathComponent:@"state/native-app"];
+    NSString *path=[directory stringByAppendingPathComponent:@"service-incident.json"];
+    int lock=OpenIncidentLock(directory);
+    NSDictionary *old=PendingServiceIncident ?: (lock>=0?ZSReadObject(path,8192,NULL):nil);
+    BOOL open=[old[@"state"] isEqual:@"blocked"];
+    if (recovered && !old) { CloseFD(&lock);return 0; }
+    if (recovered && !open && !PendingServiceIncident) { CloseFD(&lock);return 0; }
+    BOOL change=recovered || !open || ![old[@"reason"] isEqual:reason];
+    NSUInteger prior=[old[@"count"] isKindOfClass:NSNumber.class]?MIN(1000000,[old[@"count"] unsignedIntegerValue]):0;
+    NSUInteger count=recovered?prior:(change?1:MIN(1000000,prior+1));
+    NSDictionary *next=@{@"version":@1,@"state":recovered?@"recovered":@"blocked",
+        @"reason":recovered?(old[@"reason"]?:@"supervisor_failed"):reason,
+        @"first":change && !recovered?UTC():(old[@"first"]?:UTC()),@"last":UTC(),
+        @"count":@(count)};
+    BOOL durable=lock>=0 && ZSWriteObject(path,next,NULL);
+    CloseFD(&lock);
+    PendingServiceIncident=durable?nil:next;
+    LastIncidentWrite=NSProcessInfo.processInfo.systemUptime;
+    NSString *event=[NSString stringWithFormat:@"%@/%@",next[@"state"],next[@"reason"]];
+    if ((change || !durable) && ![event isEqual:announced]) {
+        announced=event;
+        AnnounceServiceIncident(next);
+    }
+    return count;
+}
 static int ControlFD(int fd) {
     if (fd<0 || fd>=3) return fd;
     int replacement=fcntl(fd,F_DUPFD_CLOEXEC,3);close(fd);return replacement;
@@ -553,7 +737,7 @@ static char **Vector(NSArray<NSString *> *strings) {
     return result;
 }
 static void FreeVector(char **values) { if (values) { for (NSUInteger i=0;values[i];i++) free(values[i]);free(values); } }
-static int Spawn(NSArray *command, NSDictionary *environment, int life, int status, int lock,
+static int Spawn(NSArray *command, NSDictionary *environment, int life, int status, int lock, int lease,
                  NSString *cwd, int output, int errors, pid_t *child) {
     NSMutableArray *entries=[NSMutableArray array];
     for (NSString *key in [[environment allKeys] sortedArrayUsingSelector:@selector(compare:)])
@@ -572,6 +756,7 @@ static int Spawn(NSArray *command, NSDictionary *environment, int life, int stat
     if (!code) code=posix_spawn_file_actions_addinherit_np(&actions,life);
     if (!code) code=posix_spawn_file_actions_addinherit_np(&actions,status);
     if (!code && lock>=0) code=posix_spawn_file_actions_addinherit_np(&actions,lock);
+    if (!code && lease>=0) code=posix_spawn_file_actions_addinherit_np(&actions,lease);
     if (!code && cwd) code=posix_spawn_file_actions_addchdir_np(&actions,cwd.fileSystemRepresentation);
     sigset_t defaults,mask;sigemptyset(&defaults);sigemptyset(&mask);
     sigaddset(&defaults,SIGINT);sigaddset(&defaults,SIGTERM);sigaddset(&defaults,SIGPIPE);
@@ -596,7 +781,7 @@ static int RunChildTo(NSArray *arguments, NSString *root, NSString *bundle, NSSt
     NSString *expectedPython=PhysicalPath([root stringByAppendingPathComponent:@"toolchain/python/bin/python3.13"]);
     if (![PhysicalPath(python) isEqual:expectedPython] || access(python.fileSystemRepresentation,X_OK))
         return Failure(@"HOST_PRODUCT_MISMATCH",8);
-    NSMutableArray *command=[NSMutableArray arrayWithArray:@[python,@"-B",@"-I",@"-s",@"-E",@"-u"]];
+    NSMutableArray *command=[NSMutableArray arrayWithArray:@[python,@"-B",@"-X",@"pycache_prefix=/dev/null",@"-I",@"-s",@"-E",@"-u"]];
     if (service) {
         NSString *module=@{@"imessage":@"zerospace_messaging.imessage_service",@"whatsapp_bridge":@"zerospace_messaging.whatsapp_service",@"mail":@"zerospace_messaging.service_supervisor"}[role];
         [command addObjectsFromArray:@[@"-m",module,@"--config",[root stringByAppendingPathComponent:@"config/messaging.toml"]]];
@@ -612,23 +797,37 @@ static int RunChildTo(NSArray *arguments, NSString *root, NSString *bundle, NSSt
     NSMutableDictionary *record=[@{@"schema_version":@1,@"run_id":run,@"boot_id":boot,@"role":role,
          @"host_identity":host,@"child_identity":NSNull.null,@"host_source_sha256":receipt[@"host_source_sha256"],
          @"phase":@"starting",@"cleanup_confirmed":@NO,@"child_exit":NSNull.null,@"updated_at":UTC()} mutableCopy];
-    if (!ZSWriteObject(path,record,NULL)) return Failure(@"NATIVE_RECORD_WRITE_FAILED",8);
+    int leaseFD=-1;
+#ifdef ZS_PRODUCT_LIFECYCLE
+    NSString *leasePath=RunLeasePath(root,run);
+    if (!ZSPrivateDirectory(leasePath.stringByDeletingLastPathComponent,YES,NULL)) return Failure(@"STATE_UNWRITABLE",75);
+    leaseFD=ControlFD(open(leasePath.fileSystemRepresentation,O_RDWR|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600));
+    struct stat leaseInfo;
+    if (leaseFD<0 || !RunLeaseIdentity(leaseFD,nil,NO) || fstat(leaseFD,&leaseInfo) || flock(leaseFD,LOCK_EX|LOCK_NB)) {
+        CloseFD(&leaseFD);return Failure(@"STATE_UNWRITABLE",75);
+    }
+    record[@"schema_version"]=@2;
+    record[@"lease"]=@{@"run_id":run,@"device":@(leaseInfo.st_dev),@"inode":@(leaseInfo.st_ino)};
+#endif
+    if (!ZSWriteObject(path,record,NULL)) { CloseFD(&leaseFD);return Failure(@"NATIVE_RECORD_WRITE_FAILED",8); }
     int life[2]={-1,-1},status[2]={-1,-1};
     if (!Pipe(life) || !Pipe(status)) {
         CloseFD(&life[0]);CloseFD(&life[1]);CloseFD(&status[0]);CloseFD(&status[1]);
         record[@"phase"]=@"unclean";record[@"updated_at"]=UTC();ZSWriteObject(path,record,NULL);
+        CloseFD(&leaseFD);
         return Failure(@"NATIVE_CLEANUP_UNCONFIRMED",8);
     }
     int borrowed=(!service && !wait)?*operationLock:-1;
-    NSDictionary *context=@{@"v":@1,@"root":root,@"run_id":run,@"parent_pid":@(getpid()),@"parent_run_id":NSNull.null,
+    NSMutableDictionary *context=[@{@"v":@1,@"root":root,@"run_id":run,@"parent_pid":@(getpid()),@"parent_run_id":NSNull.null,
                             @"lifetime_fd":@(life[0]),@"status_fd":@(status[1]),@"lock_fd":borrowed>=0?@(borrowed):NSNull.null,
-                            @"lock_mode":borrowed>=0?mode:NSNull.null};
+                            @"lock_mode":borrowed>=0?mode:NSNull.null} mutableCopy];
+    if (leaseFD>=0) context[@"lease_fd"]=@(leaseFD);
     NSMutableDictionary *env=[ChildEnvironment(root) mutableCopy];
     env[@"ZEROSPACE_NATIVE_CONTEXT"]=[[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:context options:0 error:NULL] encoding:NSUTF8StringEncoding];
     struct sigaction action={0},oldInt,oldTerm,oldPipe,ignore={0};
     action.sa_handler=RequestStop;sigemptyset(&action.sa_mask);ignore.sa_handler=SIG_IGN;sigemptyset(&ignore.sa_mask);
     RequestedSignal=0;sigaction(SIGINT,&action,&oldInt);sigaction(SIGTERM,&action,&oldTerm);sigaction(SIGPIPE,&ignore,&oldPipe);
-    pid_t child=0;int spawnCode=Spawn(command,env,life[0],status[1],borrowed,service?root:nil,output,errors,&child);
+    pid_t child=0;int spawnCode=Spawn(command,env,life[0],status[1],borrowed,leaseFD,service?root:nil,output,errors,&child);
     CloseFD(&life[0]);CloseFD(&status[1]);
     BOOL valid=spawnCode==0,reaped=NO,gone=NO,eof=NO,ready=NO,terminal=NO,terminalClean=NO,stopSent=NO;
     int exitStatus=0;double began=Monotonic(),exitAt=0,stopAt=0;
@@ -679,6 +878,7 @@ static int RunChildTo(NSArray *arguments, NSString *root, NSString *bundle, NSSt
         if ((reaped || gone) && !eof && now-exitAt>10) { valid=NO;eof=YES; }
         struct pollfd fd={eof?-1:status[0],POLLIN|POLLHUP,0};
         int count=poll(&fd,1,50);
+        if (PendingServiceIncident) FlushServiceIncident(root);
         if (count<0 && errno!=EINTR) { valid=NO;eof=YES; }
         if (count>0 && (fd.revents&(POLLIN|POLLHUP|POLLERR))) {
             unsigned char bytes[4096];ssize_t n=read(status[0],bytes,sizeof bytes);
@@ -694,7 +894,8 @@ static int RunChildTo(NSArray *arguments, NSString *root, NSString *bundle, NSSt
                     NSString *frame=[[NSString alloc] initWithBytes:raw length:length encoding:NSUTF8StringEncoding];
                     [buffer replaceBytesInRange:NSMakeRange(0,length+1) withBytes:NULL length:0];
                     NSString *event=nil;
-                    for (NSString *candidate in @[@"READY",@"CLEAN",@"UNCLEAN"])
+                    for (NSString *candidate in @[@"READY",@"CLEAN",@"UNCLEAN",@"DISK_BLOCKED",@"SERVICE_BLOCKED",@"SERVICE_RECOVERED",
+                                                    @"STATE_SPACE_EXHAUSTED",@"STATE_PERMISSION_DENIED",@"STATE_READ_ONLY"])
                         if ([frame isEqual:[NSString stringWithFormat:@"{\"v\":1,\"run_id\":\"%@\",\"event\":\"%@\"}",run,candidate]]) event=candidate;
                     if (!ready && [event isEqual:@"READY"]) {
                         ready=YES;
@@ -703,6 +904,12 @@ static int RunChildTo(NSArray *arguments, NSString *root, NSString *bundle, NSSt
                             if (!ZSWriteObject(path,record,NULL)) valid=NO;
                             CloseFD(operationLock);
                         }
+                    } else if (ready && !terminal && leaseFD>=0 && [role isEqual:@"mail"] &&
+                               [@[@"DISK_BLOCKED",@"SERVICE_BLOCKED",@"SERVICE_RECOVERED",
+                                  @"STATE_SPACE_EXHAUSTED",@"STATE_PERMISSION_DENIED",@"STATE_READ_ONLY"] containsObject:event?:@""]) {
+                        NSString *reason=[event isEqual:@"DISK_BLOCKED"]?@"STATE_UNWRITABLE":
+                            [event isEqual:@"SERVICE_BLOCKED"]?@"service_retrying":event;
+                        ServiceIncident(root,reason,[event isEqual:@"SERVICE_RECOVERED"]);
                     } else if (ready && !terminal && [@[@"CLEAN",@"UNCLEAN"] containsObject:event?:@""]) {
                         terminal=YES;terminalClean=[event isEqual:@"CLEAN"];if (!terminalClean) valid=NO;
                     } else valid=NO;
@@ -716,14 +923,14 @@ static int RunChildTo(NSArray *arguments, NSString *root, NSString *bundle, NSSt
     record[@"phase"]=clean?@"clean":@"unclean";record[@"cleanup_confirmed"]=@(clean);
     record[@"child_exit"]=reaped?@(publicExit):NSNull.null;record[@"updated_at"]=UTC();
     if (!ZSWriteObject(path,record,NULL)) clean=NO;
-    if (clean) {
+    if (clean && leaseFD<0) {
         if (!service && !RemoveRecord(path,record)) clean=NO;
         NSString *directory=path.stringByDeletingLastPathComponent;
         for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:directory error:NULL]) {
             NSString *other=[directory stringByAppendingPathComponent:name];
             if ([other isEqual:path]) continue;
             NSDictionary *old=ZSReadObject(other,65536,NULL);
-            if ([old[@"phase"] isEqual:@"clean"] && [old[@"cleanup_confirmed"] isEqual:@YES] &&
+            if (One(old[@"schema_version"]) && [old[@"phase"] isEqual:@"clean"] && [old[@"cleanup_confirmed"] isEqual:@YES] &&
                 ((service && [old[@"role"] isEqual:role]) || (!service && [old[@"host_identity"] isEqual:host])))
                 if (!RemoveRecord(other,old)) clean=NO;
         }
@@ -732,6 +939,22 @@ static int RunChildTo(NSArray *arguments, NSString *root, NSString *bundle, NSSt
         record[@"phase"]=@"unclean";record[@"cleanup_confirmed"]=@NO;record[@"updated_at"]=UTC();ZSWriteObject(path,record,NULL);
     }
     sigaction(SIGINT,&oldInt,NULL);sigaction(SIGTERM,&oldTerm,NULL);sigaction(SIGPIPE,&oldPipe,NULL);
+    CloseFD(&leaseFD);
+    if (clean && !service && record[@"lease"]) {
+        int probe=-1;
+        if (ProbeRunLease(root,record,&probe)==1) {
+            NSString *directory=path.stringByDeletingLastPathComponent;
+            BOOL removable=YES;
+            for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:directory error:NULL]) {
+                NSString *other=[directory stringByAppendingPathComponent:name];
+                NSDictionary *row=ZSReadObject(other,65536,NULL);
+                if (![row[@"lease"] isEqual:record[@"lease"]]) continue;
+                if (![row[@"phase"] isEqual:@"clean"] || !RemoveRecord(other,row)) removable=NO;
+            }
+            if (removable) unlink(RunLeasePath(root,run).fileSystemRepresentation);
+            close(probe);
+        }
+    }
     if (!clean) return Failure(@"NATIVE_CLEANUP_UNCONFIRMED",8);
     if (RequestedSignal) return service?0:128+RequestedSignal;
     return publicExit;
@@ -1458,6 +1681,16 @@ int ZSRunResidentFixture(NSString *root, NSString *bundle, NSString *directory) 
 }
 #endif
 
+#ifndef ZS_WATCH_SECONDS
+#define ZS_WATCH_SECONDS 60
+#endif
+#ifndef ZS_SCHEDULER_STALE_SECONDS
+#define ZS_SCHEDULER_STALE_SECONDS 600
+#endif
+#ifndef ZS_RESIDENT_CHECKED
+#define ZS_RESIDENT_CHECKED(delay)
+#endif
+
 @interface ZSResident : NSObject <NSApplicationDelegate>
 @property(copy) NSString *root;
 @property(copy) NSString *bundle;
@@ -1465,7 +1698,11 @@ int ZSRunResidentFixture(NSString *root, NSString *bundle, NSString *directory) 
 @property BOOL checking;
 @property double clockAnomaly;
 @property double retryAfter;
+@property NSUInteger refusals;
 #ifdef ZS_PRODUCT_LIFECYCLE
+@property(strong) NSTask *watcher;
+@property double watchSince;
+@property double watchTick;
 @property pid_t launcherPID;
 @property BOOL recorded;
 #endif
@@ -1494,8 +1731,38 @@ int ZSRunResidentFixture(NSString *root, NSString *bundle, NSString *directory) 
 }
 - (void)wake:(NSNotification *)note {
     (void)note;
+#ifdef ZS_PRODUCT_LIFECYCLE
+    self.watchSince=self.watchTick=time(NULL);
+#endif
     if (!self.checking) [self scheduleCheck:1];
 }
+#ifdef ZS_PRODUCT_LIFECYCLE
+// The stopped-scheduler notice uses neither the scheduler, the channels nor the run records, so no admission here.
+// It only reads the heartbeat and leaves the decision and the single send to a child that is never waited for.
+- (void)watch:(NSTimer *)timer {
+    (void)timer;
+    double now=time(NULL);
+    // A gap between ticks means the Mac slept. Installation and maintenance also restart the count.
+    if (now-self.watchTick>3*ZS_WATCH_SECONDS || ResidentMaintenanceHeld(self.root)) self.watchSince=now;
+    self.watchTick=now;
+    if (self.watcher.running) return;
+    NSDictionary *heartbeat=ZSReadObject([self.root stringByAppendingPathComponent:@"state/mail-classification/service-status.json"],65536,NULL);
+    NSNumber *beat=[heartbeat[@"heartbeat_at"] isKindOfClass:NSNumber.class]?heartbeat[@"heartbeat_at"]:nil;
+    BOOL stale=(!beat || now-beat.doubleValue>=ZS_SCHEDULER_STALE_SECONDS || [heartbeat[@"status"] isEqual:@"stopped"]) &&
+        now-self.watchSince>=ZS_SCHEDULER_STALE_SECONDS;
+    // An open outage is also checked so that a recovery rearms the notice.
+    if (!stale && !Present([self.root stringByAppendingPathComponent:@"state/native-app/scheduler-outage.json"])) return;
+    NSString *python=[self.root stringByAppendingPathComponent:@"app/venv/bin/python"];
+    if (![PhysicalPath(python) isEqual:PhysicalPath([self.root stringByAppendingPathComponent:@"toolchain/python/bin/python3.13"])]) return;
+    NSTask *child=[NSTask new];
+    child.executableURL=[NSURL fileURLWithPath:python];
+    child.arguments=@[@"-B",@"-X",@"pycache_prefix=/dev/null",@"-I",@"-s",@"-E",@"-m",@"zerospace_automation.watchdog",
+        @"--root",self.root,@"--since",[NSString stringWithFormat:@"%.0f",self.watchSince]];
+    child.environment=ChildEnvironment(self.root);
+    child.standardInput=child.standardOutput=child.standardError=NSFileHandle.fileHandleWithNullDevice;
+    if ([child launchAndReturnError:NULL]) self.watcher=child;
+}
+#endif
 - (void)check:(NSTimer *)timer {
     (void)timer;
     self.checking=YES;
@@ -1503,6 +1770,7 @@ int ZSRunResidentFixture(NSString *root, NSString *bundle, NSString *directory) 
                                           @"{\"manual\":false,\"source_ref\":null,\"clock_retry\":false}";
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
         int lock=ControlFD(ZSOpenLock([self.root.stringByDeletingLastPathComponent stringByAppendingPathComponent:@".ZeroSpace.install.lock"],NO,NULL));
+        BOOL validated=lock>=0;
         NSDictionary *receipt=lock>=0?ZSValidateInstalled(self.root,self.bundle,NULL):nil;
         BOOL admitted=receipt && NoPendingTransactions(self.root,NULL) && RunsPermitAdmission(self.root,self.bundle,@"cli",@"SH",receipt,NULL);
         if (admitted) {
@@ -1510,7 +1778,14 @@ int ZSRunResidentFixture(NSString *root, NSString *bundle, NSString *directory) 
             RunChildTo(@[@"__native_gui",@"versioncheck",argument],self.root,self.bundle,@"cli",@"SH",receipt,&lock,sink.fileDescriptor,sink.fileDescriptor);
         }
         CloseFD(&lock);
-        dispatch_async(dispatch_get_main_queue(),^{ self.checking=NO; self.clockAnomaly=0; self.retryAfter=Monotonic()+(admitted?3600:5); [self scheduleCheck:1]; });
+        dispatch_async(dispatch_get_main_queue(),^{
+            // A blocked admission repeats the whole validation, so it backs off like the supervisor's retries.
+            // A busy install lock validated nothing and is retried soon.
+            self.refusals=admitted?0:self.refusals+(validated?1:0);
+            NSTimeInterval delay=admitted?3600:validated?MIN(600,5U<<MIN(7,self.refusals-1)):5;
+            ZS_RESIDENT_CHECKED(delay);
+            self.checking=NO; self.clockAnomaly=0; self.retryAfter=Monotonic()+delay; [self scheduleCheck:1];
+        });
     });
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
@@ -1529,6 +1804,8 @@ int ZSRunResidentFixture(NSString *root, NSString *bundle, NSString *directory) 
         if (getppid()!=self.launcherPID && !self.checking) { [timer invalidate]; [NSApp terminate:nil]; }
     }];
     [workspace addObserver:self selector:@selector(wake:) name:NSWorkspaceDidWakeNotification object:nil];
+    self.watchSince=self.watchTick=time(NULL);
+    [NSTimer scheduledTimerWithTimeInterval:ZS_WATCH_SECONDS target:self selector:@selector(watch:) userInfo:nil repeats:YES];
     [self scheduleCheck:1];
 #else
     (void)recorded;
@@ -1656,6 +1933,9 @@ static int PendingMessage(NSArray<NSString *> *requested, NSString *root, NSStri
 
 int ZSRunNative(NSArray<NSString *> *arguments, NSString *root, NSString *bundle) {
     NSString *role=ZSSelectMode(arguments);
+#ifdef ZS_PRODUCT_LIFECYCLE
+    SupervisorCommand=[role isEqual:@"mail"];
+#endif
     NSArray *requested=[role isEqual:@"cli"]?[arguments subarrayWithRange:NSMakeRange(2,arguments.count-2)]:@[];
     BOOL message=requested.count>=2 && [requested[0] isEqual:@"messaging"] && [requested[1] isEqual:@"send"];
     BOOL messageRetry=NO;
@@ -1777,5 +2057,11 @@ int ZSRunNative(NSArray<NSString *> *arguments, NSString *root, NSString *bundle
             }
         }
     }
-    CloseFD(&operationLock);CloseFD(&hostLock);return result;
+    NSString *failure=LastFailure?:error.localizedDescription;
+    NSUInteger retries=0;
+    if (result && [role isEqual:@"mail"] && ![failure isEqual:@"NATIVE_BUSY"])
+        retries=ServiceIncident(root,failure,NO);
+    CloseFD(&operationLock);CloseFD(&hostLock);
+    if (SupervisorCommand && retries>1) sleep((unsigned int)MIN(600,5U<<MIN(7,retries-1)));
+    return result;
 }

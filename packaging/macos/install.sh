@@ -56,8 +56,8 @@ case "$command_name" in
     ;;
   preflight)
     if [ "${ZEROSPACE_INSTALL_TEST_MODE:-}" = 1 ]; then
-      exec "$root_arg/toolchain/python/bin/python3.13" -B -I -s -E "$root_arg/app/zerospace_installer.pyz" preflight --phase "$phase" --root "$root_arg"
+      exec "$root_arg/toolchain/python/bin/python3.13" -B -X pycache_prefix=/dev/null -I -s -E "$root_arg/app/zerospace_installer.pyz" preflight --phase "$phase" --root "$root_arg"
     fi
-    exec "$root_arg/toolchain/python/bin/python3.13" -B -I -s -E "$root_arg/app/zerospace_installer.pyz" preflight --phase "$phase"
+    exec "$root_arg/toolchain/python/bin/python3.13" -B -X pycache_prefix=/dev/null -I -s -E "$root_arg/app/zerospace_installer.pyz" preflight --phase "$phase"
     ;;
 esac

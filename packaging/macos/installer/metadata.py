@@ -31,12 +31,33 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def tree_digest(path: Path) -> str:
+_SOURCE_CACHE = re.compile(r"(.+)\.cpython-313(?:\.opt-[12])?\.pyc")
+
+
+def _runtime_cache_entry(entry: Path, tree: Path, component: str) -> bool:
+    relative = entry.relative_to(tree)
+    prefix = ("venv", "lib", "python3.13", "site-packages") if component == "app" else ("python", "lib", "python3.13")
+    if component not in {"app", "toolchain"} or relative.parts[:len(prefix)] != prefix:
+        return False
+    if entry.name == "__pycache__":
+        return stat.S_ISDIR(entry.lstat().st_mode)
+    if entry.parent.name != "__pycache__" or not stat.S_ISDIR(entry.parent.lstat().st_mode):
+        return False
+    match = _SOURCE_CACHE.fullmatch(entry.name)
+    if not match or not stat.S_ISREG(entry.lstat().st_mode):
+        return False
+    source = entry.parent.parent / (match[1] + ".py")
+    return not source.is_symlink() and source.is_file()
+
+
+def tree_digest(path: Path, *, runtime_component: str | None = None) -> str:
     digest = hashlib.sha256()
     if not path.is_dir() or path.is_symlink():
         fail("path_invalid", component=path.name, phase="verify")
     entries = [path, *sorted(path.rglob("*"), key=lambda item: os.fsencode(str(item.relative_to(path))))]
     for entry in entries:
+        if runtime_component and entry != path and _runtime_cache_entry(entry, path, runtime_component):
+            continue
         relative = "." if entry == path else entry.relative_to(path).as_posix()
         info = entry.lstat()
         mode = f"0{stat.S_IMODE(info.st_mode):03o}"
@@ -52,8 +73,36 @@ def tree_digest(path: Path) -> str:
     return digest.hexdigest()
 
 
+
+
+def remove_staged_runtime_caches(root: Path) -> None:
+    for component in ("app", "toolchain"):
+        tree = root / component
+        for directory in tree.rglob("__pycache__"):
+            if not _runtime_cache_entry(directory, tree, component):
+                continue
+            for entry in directory.iterdir():
+                if _runtime_cache_entry(entry, tree, component):
+                    entry.unlink()
+            if not any(directory.iterdir()):
+                directory.rmdir()
+
+
+def matches_component_tree(path: Path, name: str, expected: str) -> bool:
+    if name not in {"app", "toolchain"}:
+        return tree_digest(path) == expected
+    # Receipts from before the no-bytecode mode recorded the unfiltered tree.
+    return (tree_digest(path, runtime_component=name) == expected
+            or tree_digest(path) == expected)
+
+
 def read_metadata(root: Path) -> dict[str, Any]:
-    path = root / "config" / "installed-release.json"
+    return read_metadata_file(root / "config" / "installed-release.json")
+
+
+def read_metadata_file(path: Path) -> dict[str, Any]:
+    """Apply the same receipt checks to an active or transaction-owned copy."""
+    from .skills import LAUNCHERS, PREVIOUS_PROJECT_LAUNCHERS, metadata_generation
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         try:
@@ -84,6 +133,9 @@ def read_metadata(root: Path) -> dict[str, Any]:
                 METADATA_FIELDS | {"skill", "messaging_skill", "channel_skill", "planner_skill", "automation_skill", "mail_skill", "calendar_skill", "notes_skill", "contacts_skill", "reminders_skill", "doctor_skill", "links_skill", "secrets_skill", "inbox_zero_skill"},
                 METADATA_FIELDS | {"skill", "messaging_skill", "channel_skill", "planner_skill", "automation_skill", "mail_skill", "calendar_skill", "notes_skill", "contacts_skill", "reminders_skill", "doctor_skill", "links_skill", "secrets_skill", "inbox_zero_skill", "browser_skill"},
                 METADATA_FIELDS | {"skill", "messaging_skill", "channel_skill", "planner_skill", "automation_skill", "mail_skill", "calendar_skill", "notes_skill", "contacts_skill", "reminders_skill", "doctor_skill", "links_skill", "secrets_skill", "inbox_zero_skill", "browser_skill", "desktop_skill"},
+                METADATA_FIELDS | {"skill", "messaging_skill", "channel_skill", "planner_skill", "automation_skill", "mail_skill", "calendar_skill", "notes_skill", "contacts_skill", "reminders_skill", "doctor_skill", "secrets_skill", "inbox_zero_skill", "browser_skill", "desktop_skill"},
+                METADATA_FIELDS | {spec.metadata_key for spec in PREVIOUS_PROJECT_LAUNCHERS},
+                METADATA_FIELDS | {spec.metadata_key for spec in LAUNCHERS},
             )
             and value.get("schema_version") == 1
             and value.get("manifest_schema") == 1
@@ -111,10 +163,8 @@ def read_metadata(root: Path) -> dict[str, Any]:
         )
         if not valid:
             raise ValueError
-        if "skill" in value:
-            from .skills import metadata_generation
-            if metadata_generation(value) == "invalid":
-                raise ValueError
+        if "skill" in value and metadata_generation(value) == "invalid":
+            raise ValueError
         return value
     except (OSError, ValueError, json.JSONDecodeError):
         fail("installed_metadata_invalid", component="metadata", phase="read")
@@ -156,9 +206,9 @@ NOT_INSTALLED = "not-installed"
 
 
 def audio_component_declared(metadata: dict | None, component: str) -> bool:
-    """FFmpeg y el modelo Whisper son opcionales; la metadata declara cuáles existen.
+    """Check which optional audio components the metadata declares.
 
-    Sin metadata se espera el componente (comportamiento conservador de las releases anteriores).
+    Without metadata, expect the component as in earlier releases.
     """
     if metadata is None:
         return True

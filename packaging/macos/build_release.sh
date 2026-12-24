@@ -12,6 +12,7 @@ iteration=
 version_output=
 audio_source=
 audio_pin=
+license_trial=
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --artifact-cache) cache=$2; shift 2 ;;
@@ -21,6 +22,7 @@ while [ "$#" -gt 0 ]; do
     --version-output) version_output=$2; shift 2 ;;
     --audio-from-release) audio_source=$2; shift 2 ;;
     --audio-manifest-sha256) audio_pin=$2; shift 2 ;;
+    --license-trial) license_trial=1; shift ;;
     *) echo "usage invalid" >&2; exit 2 ;;
   esac
 done
@@ -45,6 +47,7 @@ trap '/bin/rm -rf "$tools" "$verify_root"' EXIT HUP INT TERM
 commit=$(git -C "$repo" rev-parse HEAD)
 epoch=$(git -C "$repo" show -s --format=%ct HEAD)
 set --
+if [ -n "$license_trial" ]; then set -- "$@" --license-trial; fi
 if [ -n "$version_output" ]; then set -- "$@" --version-output "$version_output"; fi
 if [ -n "$audio_source$audio_pin" ]; then
   [ -n "$audio_source" ] && [ -n "$audio_pin" ] || exit 2

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import ctypes
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -31,6 +32,33 @@ class NativeProtocolError(RuntimeError):
 
 class NativeCleanupUnconfirmed(RuntimeError):
     pass
+
+
+def checked_lease(path: Path, fd: int, expected=None) -> None:
+    if type(fd) is not int or fd < 3 or any(item.is_symlink() for item in (path.parent, *path.parent.parents)):
+        raise NativeProtocolError("invalid_run_lease")
+    disk, held = path.lstat(), os.fstat(fd)
+    if (not stat.S_ISREG(disk.st_mode) or disk.st_uid != os.getuid() or stat.S_IMODE(disk.st_mode) != 0o600
+            or (held.st_dev, held.st_ino) != (disk.st_dev, disk.st_ino)
+            or (expected is not None and (held.st_dev, held.st_ino) != expected)):
+        raise NativeProtocolError("invalid_run_lease")
+
+
+@contextmanager
+def worker_lease(root: Path, name: str):
+    if name not in {"automation", "imessage", "whatsapp_bridge", "whatsapp_node"}:
+        raise NativeProtocolError("invalid_service_slot")
+    path = root / "state/services" / f".{name}.lease"
+    if any(item.is_symlink() for item in (path.parent, *path.parent.parents)):
+        raise NativeProtocolError("unsafe_service_state")
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        checked_lease(path, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield fd
+    finally:
+        # A descendant retaining this open-file description must retain the lock.
+        os.close(fd)
 
 
 def process_identity(pid: int) -> dict[str, Any]:
@@ -133,7 +161,8 @@ def _private_json(path: Path, *, limit: int = 65536) -> dict[str, Any]:
 
 
 def write_frame(fd: int, run_id: str, event: str) -> None:
-    if event not in {"READY", "CLEAN", "UNCLEAN"}:
+    if event not in {"READY", "CLEAN", "UNCLEAN", "DISK_BLOCKED", "SERVICE_BLOCKED", "SERVICE_RECOVERED",
+                     "STATE_SPACE_EXHAUSTED", "STATE_PERMISSION_DENIED", "STATE_READ_ONLY"}:
         raise NativeProtocolError("invalid_native_event")
     data = (json.dumps({"v": 1, "run_id": run_id, "event": event},
                        separators=(",", ":")) + "\n").encode()
@@ -149,10 +178,13 @@ def write_frame(fd: int, run_id: str, event: str) -> None:
 
 class NativeContext:
     def __init__(self, *, root: Path, run_id: str, lifetime_fd: int, status_fd: int,
-                 lock_fd: int | None = None, lock_mode: str | None = None) -> None:
+                 lock_fd: int | None = None, lock_mode: str | None = None,
+                 lease_fd: int | None = None, service_fd: int | None = None,
+                 service_slot: str | None = None) -> None:
         self.root, self.run_id = root, run_id
         self.lifetime_fd, self.status_fd = lifetime_fd, status_fd
         self.lock_fd, self.lock_mode = lock_fd, lock_mode
+        self.lease_fd, self.service_fd, self.service_slot = lease_fd, service_fd, service_slot
         self.stop_event = threading.Event()
         self._mutex = threading.Lock()
         self._reasons: set[str] = set()
@@ -179,13 +211,14 @@ class NativeContext:
                 "child_protocol_invalid", "native_pipe_failed", "reader_thread_alive"
             } else "auxiliary_cleanup_unconfirmed")
 
-    def register(self, child: subprocess.Popen[Any]) -> dict[str, Any]:
+    def register(self, child: subprocess.Popen[Any], *, shared_failure: bool = True) -> dict[str, Any]:
         try:
             identity = process_identity(child.pid)
             if identity["ppid"] != os.getpid() or identity["uid"] != os.getuid():
                 raise NativeProtocolError("auxiliary_parent_mismatch")
         except (OSError, RuntimeError):
-            self.mark_unclean()
+            if shared_failure:
+                self.mark_unclean()
             raise
         with self._mutex:
             self._auxiliaries[child.pid] = (child, identity)
@@ -212,6 +245,15 @@ class NativeContext:
         self._monitor = threading.Thread(target=monitor, name="zerospace-lifetime", daemon=True)
         self._monitor.start()
         write_frame(self.status_fd, self.run_id, "READY")
+
+    def effect_fds(self) -> tuple[int, ...]:
+        return tuple(fd for fd in (self.lease_fd, self.service_fd) if fd is not None)
+
+    def reap_finished(self):
+        with self._mutex:
+            for pid, (child, _) in tuple(self._auxiliaries.items()):
+                if child.poll() is not None:
+                    self._auxiliaries.pop(pid, None)
 
     def finish(self) -> bool:
         with self._mutex:
@@ -257,7 +299,8 @@ def attach() -> NativeContext | None:
         data = json.loads(raw, object_pairs_hook=_object)
         required = {"v", "root", "run_id", "parent_pid", "lifetime_fd", "status_fd",
                     "lock_fd", "lock_mode", "parent_run_id"}
-        if set(data) != required or type(data["v"]) is not int or data["v"] != 1:
+        optional = {"lease_fd", "service_fd", "service_slot"}
+        if not required <= set(data) <= required | optional or type(data["v"]) is not int or data["v"] != 1:
             raise ValueError()
         run_id = str(UUID(data["run_id"]))
         if run_id != data["run_id"] or data["parent_pid"] != os.getppid():
@@ -319,8 +362,32 @@ def attach() -> NativeContext | None:
             os.set_inheritable(lock_fd, False)
         elif mode is not None:
             raise ValueError()
+        lease_fd, service_fd, slot = (data.get(key) for key in ("lease_fd", "service_fd", "service_slot"))
+        inherited = [fd for fd in (lock_fd, lease_fd, service_fd, data["lifetime_fd"], data["status_fd"]) if fd is not None]
+        if len(set(inherited)) != len(inherited):
+            raise ValueError()
+        if record.get("schema_version") == 2:
+            lease = record["lease"]
+            owning_run = lease["run_id"]
+            if (str(UUID(owning_run)) != owning_run
+                    or (parent_id is None and owning_run != run_id)
+                    or (parent_id is not None and parent_record.get("lease") != lease)):
+                raise ValueError()
+            checked_lease(root / "state/native-app/run-leases" / f"{owning_run}.lock", lease_fd,
+                          (lease["device"], lease["inode"]))
+            os.set_inheritable(lease_fd, False)
+        elif lease_fd is not None:
+            raise ValueError()
+        if service_fd is not None:
+            if slot not in {"automation", "imessage", "whatsapp_bridge", "whatsapp_node"} or parent_id is None:
+                raise ValueError()
+            checked_lease(root / "state/services" / f".{slot}.lease", service_fd)
+            os.set_inheritable(service_fd, False)
+        elif slot is not None:
+            raise ValueError()
         _context = NativeContext(root=root, run_id=run_id, lifetime_fd=data["lifetime_fd"],
-                                 status_fd=data["status_fd"], lock_fd=lock_fd, lock_mode=mode)
+                                 status_fd=data["status_fd"], lock_fd=lock_fd, lock_mode=mode,
+                                 lease_fd=lease_fd, service_fd=service_fd, service_slot=slot)
         _context.start_monitor()
         return _context
     except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
@@ -345,10 +412,16 @@ def in_receipt_worker():
     return os.environ.get("ZEROSPACE_RECEIPT_WORKER") == "1" and os.getpgrp() == os.getpid()
 
 
+def effect_fds() -> tuple[int, ...]:
+    context = current()
+    return context.effect_fds() if context is not None else ()
+
+
 def receipt_command(command, deadline=None):
     """Own one local CLI invocation and its process group through completion or cancellation."""
     child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                             start_new_session=True, env={**os.environ, "ZEROSPACE_RECEIPT_WORKER": "1"})
+                             start_new_session=True, pass_fds=effect_fds(),
+                             env={**os.environ, "ZEROSPACE_RECEIPT_WORKER": "1"})
     previous = None
     def interrupt(signum, frame):
         raise SystemExit(128 + signum)

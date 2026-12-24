@@ -117,7 +117,7 @@ def publish(root, staged, manifest, manifest_bytes, acquired):
         os.chmod(temporary/name, 0o600)
     (temporary/'manifest.json').write_bytes(manifest_bytes)
     os.chmod(temporary/'manifest.json', 0o600)
-    probe = subprocess.run([str(temporary/'python/bin/python3.13'), '-B', '-I', '-s', '-E', '-c',
+    probe = subprocess.run([str(temporary/'python/bin/python3.13'), '-B', '-X', 'pycache_prefix=/dev/null', '-I', '-s', '-E', '-c',
         'import sys,ssl,sqlite3;from pathlib import Path;p=Path(sys.argv[1]).resolve();'
         'assert Path(sys.executable).resolve().is_relative_to(p);assert Path(sys.base_prefix).resolve().is_relative_to(p)',
         str(temporary/'python')], capture_output=True, timeout=15)
@@ -155,7 +155,7 @@ def _publish_launcher(root, reference):
     # The launcher binds the inventory before running any retained Python code.
     script = '#!/bin/sh\nset -eu\ncd -- '+shlex.quote(str(folder))+'''\n[ "$(/usr/bin/shasum -a 256 inventory.sha256 | /usr/bin/cut -d ' ' -f 1)" = '''+shlex.quote(reference['runtime_inventory_sha256'])+''' ] || exit 14
 /usr/bin/shasum -a 256 -c inventory.sha256 >/dev/null 2>&1 || exit 14
-exec ./python/bin/python3.13 -B -I -s -E ./zerospace_installer.pyz cli --root-internal '''+shlex.quote(str(root))+''' doctor "$@"
+exec ./python/bin/python3.13 -B -X pycache_prefix=/dev/null -I -s -E ./zerospace_installer.pyz cli --root-internal '''+shlex.quote(str(root))+''' doctor "$@"
 '''
     launcher = parent/'.doctor.new'
     with launcher.open('w') as stream:

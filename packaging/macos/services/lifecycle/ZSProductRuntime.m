@@ -105,7 +105,30 @@ static BOOL HashEntry(CC_SHA256_CTX *ctx, NSString *path, NSString *entry, NSErr
     [line appendBytes:"\n" length:1]; CC_SHA256_Update(ctx,line.bytes,(CC_LONG)line.length);
     return YES;
 }
-static NSString *TreeDigest(NSString *path, NSUInteger limit, NSError **error) {
+static BOOL RuntimeCache(NSString *path, NSString *entry, NSString *component) {
+    NSString *prefix=[component isEqual:@"app"]?@"venv/lib/python3.13/site-packages/":
+                     [component isEqual:@"toolchain"]?@"python/lib/python3.13/":nil;
+    if (!prefix || ![entry hasPrefix:prefix]) return NO;
+    NSString *full=[path stringByAppendingPathComponent:entry];
+    struct stat item;
+    if (lstat(full.fileSystemRepresentation,&item)) return NO;
+    if ([entry.lastPathComponent isEqual:@"__pycache__"]) return S_ISDIR(item.st_mode);
+    NSString *directory=full.stringByDeletingLastPathComponent;
+    if (!S_ISREG(item.st_mode) || ![directory.lastPathComponent isEqual:@"__pycache__"] ||
+        lstat(directory.fileSystemRepresentation,&item) || !S_ISDIR(item.st_mode)) return NO;
+    static NSRegularExpression *pattern;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        pattern=[NSRegularExpression regularExpressionWithPattern:@"^(.+)\\.cpython-313(?:\\.opt-[12])?\\.pyc$" options:0 error:NULL];
+    });
+    NSString *name=entry.lastPathComponent;
+    NSTextCheckingResult *match=[pattern firstMatchInString:name options:0 range:NSMakeRange(0,name.length)];
+    if (!match || match.range.length!=name.length) return NO;
+    NSString *source=[directory.stringByDeletingLastPathComponent
+        stringByAppendingPathComponent:[[name substringWithRange:[match rangeAtIndex:1]] stringByAppendingString:@".py"]];
+    return !lstat(source.fileSystemRepresentation,&item) && S_ISREG(item.st_mode);
+}
+static NSString *TreeDigest(NSString *path, NSUInteger limit, NSString *component, NSError **error) {
     if (!limit || limit>100000) { ZSSetError(error,@"NATIVE_TREE_LIMIT"); return nil; }
     struct stat root;
     if (!ZSNoLinks(path) || lstat(path.fileSystemRepresentation,&root) || !S_ISDIR(root.st_mode)) {
@@ -118,6 +141,7 @@ static NSString *TreeDigest(NSString *path, NSUInteger limit, NSError **error) {
         NSString *entry;
         @autoreleasepool { entry=[enumerator nextObject]; }
         if (!entry) break;
+        if (component && RuntimeCache(path,entry,component)) continue;
         [entries addObject:entry];
         if (entries.count>limit) { ZSSetError(error,@"NATIVE_TREE_LIMIT"); return nil; }
     }
@@ -135,9 +159,14 @@ static NSString *TreeDigest(NSString *path, NSUInteger limit, NSError **error) {
 NSString *ZSTreeDigestWithLimit(NSString *path, NSUInteger limit, NSError **error) {
     NSString *digest;
     NSError *failure=nil;
-    @autoreleasepool { digest=TreeDigest(path,limit,&failure); }
+    @autoreleasepool { digest=TreeDigest(path,limit,nil,&failure); }
     if (!digest && error) *error=failure;
     return digest;
+}
+BOOL ZSProductTreeMatches(NSString *path, NSString *component, NSString *expected, NSError **error) {
+    if (([component isEqual:@"app"] || [component isEqual:@"toolchain"]) &&
+        [TreeDigest(path,100000,component,NULL) isEqual:expected]) return YES;
+    return [ZSTreeDigestWithLimit(path,100000,error) isEqual:expected];
 }
 static int OpenLock(NSString *path, BOOL exclusive, BOOL create, NSError **error) {
     if (!ZSNoLinks(path)) { ZSSetError(error,@"NATIVE_PATH_UNSAFE"); return -1; }
@@ -175,7 +204,8 @@ NSString *ZSClassify(NSArray<NSString *> *args) {
     if(args.count>=2 && [command isEqual:@"messaging"] && [args[1] isEqual:@"send"]) {
         // Internal sends serialize their records under ConversationStore. Hold the shared
         // installation lock so they can run alongside services, but never during maintenance.
-        NSArray *options=@[@"--to",@"--message",@"--message-file",@"--reference",@"--attachment",@"--confirm",@"--json"];
+        NSArray *options=@[@"--to",@"--message",@"--message-file",@"--reference",@"--attachment",@"--confirm",@"--json",
+                           @"--after-turn",@"--model",@"--thinking",@"--conversation-subject",@"--return-message",@"--return-model",@"--return-thinking"];
         BOOL confirm=NO, to=NO, body=NO;
         for(NSUInteger i=2;i<args.count;i++) {
             NSString *key=[args[i] componentsSeparatedByString:@"="].firstObject;
@@ -191,6 +221,9 @@ NSString *ZSClassify(NSArray<NSString *> *args) {
     if(args.count>=3 && [command isEqual:@"messaging"] && [args[1] isEqual:@"reader"] && [args[2] isEqual:@"status"])return @"SH";
     if(args.count>=3 && [command isEqual:@"messaging"] && [args[1] isEqual:@"reader"] && [args[2] isEqual:@"recover"])return @"EX";
     if(args.count>=2 && [command isEqual:@"channel"] && [args[1] isEqual:@"reply-once"])return @"EX";
+    if(args.count>=3 && [command isEqual:@"channel"] && [args[1] isEqual:@"people"] &&
+       [@[@"list",@"find",@"add",@"update",@"link",@"unlink",@"revoke",
+          @"policy",@"set-input",@"set-routine",@"grant",@"withdraw"] containsObject:args[2]])return @"SH";
     if(args.count>=3 && [command isEqual:@"channel"] && [@[@"imessage",@"whatsapp"] containsObject:args[2]]) {
         if([args[2] isEqual:@"imessage"] && [args[1] isEqual:@"identities"])return @"SH";
         if([args[2] isEqual:@"imessage"] && [args[1] isEqual:@"binding"]) {

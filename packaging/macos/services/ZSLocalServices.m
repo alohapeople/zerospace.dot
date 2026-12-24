@@ -1,6 +1,7 @@
 // Small adapters over Apple APIs. Calendar keeps its existing implementation.
 #import "ZSLocalServices.h"
 #import "ZSServiceIO.h"
+#import "ZSGuardedWrite.h"
 #import <Cocoa/Cocoa.h>
 #import <Contacts/Contacts.h>
 #import <EventKit/EventKit.h>
@@ -26,6 +27,67 @@ static NSDictionary *Contact(CNContact *c, NSString *container) {
     return @{@"id":c.identifier,@"container_id":container,@"given_name":c.givenName,@"family_name":c.familyName,
              @"organization":c.organizationName,@"emails":emails,@"phones":phones};
 }
+static NSDictionary *ApplyContactFields(NSDictionary *q, CNMutableContact *edited, NSString *targetContainer) {
+    NSDictionary *fields=q[@"fields"]?:@{};
+    NSString *op=q[@"operation"];
+        NSSet *keys=[NSSet setWithArray:@[@"given_name",@"family_name",@"organization",@"emails",@"phones"]];
+        NSDictionary *patch=q[@"member_patch"];
+        if ([op isEqual:@"update"]) {
+            NSDictionary *before=q[@"expected"], *now=Contact(edited,targetContainer);
+            if (patch) {
+                if (fields.count || before || ![patch isKindOfClass:NSDictionary.class] || patch.count!=4 ||
+                    ![@[@"phones",@"emails"] containsObject:patch[@"field"]] || !Text(patch[@"value"]) ||
+                    ![patch[@"label"] isKindOfClass:NSString.class] ||
+                    ![@[@"add",@"remove"] containsObject:patch[@"operation"]]) return Fail(@"invalid_contact_patch");
+                BOOL phone=[patch[@"field"] isEqual:@"phones"];
+                NSMutableArray *values=[(phone?(NSArray *)edited.phoneNumbers:(NSArray *)edited.emailAddresses) mutableCopy];
+                NSMutableIndexSet *matches=[NSMutableIndexSet indexSet]; BOOL existing=NO;
+                for (NSUInteger i=0;i<values.count;i++) {
+                    CNLabeledValue *entry=values[i];
+                    NSString *v=phone?[(CNPhoneNumber *)entry.value stringValue]:entry.value;
+                    if ([v isEqual:patch[@"value"]]) {existing=YES;if ([(entry.label?:@"") isEqual:patch[@"label"]]) [matches addIndex:i];}
+                }
+                if ([patch[@"operation"] isEqual:@"add"]) {
+                    if (existing) return @{@"ok":@YES,@"item":now,@"unchanged":@YES};
+                    if (values.count>=50) return Fail(@"invalid_field");
+                    id v=phone?(id)[CNPhoneNumber phoneNumberWithStringValue:patch[@"value"]]:patch[@"value"];
+                    [values addObject:[CNLabeledValue labeledValueWithLabel:patch[@"label"] value:v]];
+                } else {
+                    if (matches.count!=1) return Fail(@"contact_changed");
+                    [values removeObjectsAtIndexes:matches];
+                }
+                if (phone) edited.phoneNumbers=values; else edited.emailAddresses=values;
+            } else {
+                if (!fields.count || ![before isKindOfClass:NSDictionary.class] ||
+                    ![[NSSet setWithArray:before.allKeys] isEqual:[NSSet setWithArray:fields.allKeys]]) return Fail(@"contact_precondition_required");
+                for (NSString *key in fields) if (![now[key] isEqual:before[key]]) return Fail(@"contact_changed");
+            }
+        }
+        for (NSString *key in fields) if (![keys containsObject:key]) return Fail(@"unsupported_field");
+        for (NSString *key in @[@"given_name",@"family_name",@"organization"]) if (fields[key] && (![fields[key] isKindOfClass:NSString.class] || [fields[key] length]>1000)) return Fail(@"invalid_field");
+        if (fields[@"given_name"]) edited.givenName=fields[@"given_name"];
+        if (fields[@"family_name"]) edited.familyName=fields[@"family_name"];
+        if (fields[@"organization"]) edited.organizationName=fields[@"organization"];
+        for (NSString *key in @[@"emails",@"phones"]) if (fields[key]) {
+            if (![fields[key] isKindOfClass:NSArray.class] || [fields[key] count]>50) return Fail(@"invalid_field");
+            NSMutableArray *values=[NSMutableArray array];
+            NSMutableArray *old=[([key isEqual:@"phones"]?(NSArray *)edited.phoneNumbers:(NSArray *)edited.emailAddresses) mutableCopy];
+            for (id value in fields[key]) {
+                if (![value isKindOfClass:NSDictionary.class] || !Text(value[@"value"]) || ![value[@"label"] isKindOfClass:NSString.class]) return Fail(@"invalid_field");
+                id data=[key isEqual:@"phones"]?[CNPhoneNumber phoneNumberWithStringValue:value[@"value"]]:value[@"value"];
+                CNLabeledValue *kept=nil;
+                for (CNLabeledValue *entry in old) {
+                    NSString *v=[key isEqual:@"phones"]?[(CNPhoneNumber *)entry.value stringValue]:entry.value;
+                    if ([v isEqual:value[@"value"]] && [(entry.label?:@"") isEqual:value[@"label"]]) {kept=entry;break;}
+                }
+                [values addObject:kept?:[CNLabeledValue labeledValueWithLabel:value[@"label"] value:data]];
+                if (kept) [old removeObjectIdenticalTo:kept];
+            }
+            if ([key isEqual:@"emails"]) edited.emailAddresses=values; else edited.phoneNumbers=values;
+        }
+        if (!edited.givenName.length && !edited.familyName.length && !edited.organizationName.length) return Fail(@"name_required");
+    return nil;
+}
 static NSDictionary *Contacts(NSDictionary *q) {
     if ([CNContactStore authorizationStatusForEntityType:CNEntityTypeContacts]!=CNAuthorizationStatusAuthorized) return Fail(@"contacts_access_required");
     CNContactStore *store=[CNContactStore new]; NSError *error=nil;
@@ -35,7 +97,7 @@ static NSDictionary *Contacts(NSDictionary *q) {
         NSMutableArray *rows=[NSMutableArray array];
         // Contacts exposes no per-container writability flag; a save may be rejected by its provider.
         for (CNContainer *c in containers) [rows addObject:@{@"id":c.identifier,@"title":c.name?:@"",@"source":c.name?:@"",@"writable":NSNull.null}];
-        return @{@"ok":@YES,@"containers":rows,@"system_default":store.defaultContainerIdentifier?:@""};
+        return @{@"ok":@YES,@"containers":rows,@"mac_write_protocol":@1,@"system_default":store.defaultContainerIdentifier?:@""};
     }
     NSArray *selected=q[@"container_ids"];
     if (!IDs(selected)) return Fail(@"selection_required");
@@ -62,33 +124,18 @@ static NSDictionary *Contacts(NSDictionary *q) {
         targetContainer=rows[0][@"container_id"];
         // Fetch the exact non-unified record again for mutation; never merge linked cards.
         CNContactFetchRequest *fetch=[[CNContactFetchRequest alloc] initWithKeysToFetch:ContactKeys()];
-        fetch.unifyResults=NO;fetch.predicate=[CNContact predicateForContactsWithIdentifiers:@[q[@"id"]]];
+        fetch.unifyResults=NO;fetch.predicate=[CNContact predicateForContactsInContainerWithIdentifier:targetContainer];
         __block CNContact *found=nil;
-        if (![store enumerateContactsWithFetchRequest:fetch error:&error usingBlock:^(CNContact *c,BOOL *stop){found=c;*stop=YES;}]) return Fail(@"contacts_read_failed");
+        if (![store enumerateContactsWithFetchRequest:fetch error:&error usingBlock:^(CNContact *c,BOOL *stop){if ([c.identifier isEqual:q[@"id"]]) {found=c;*stop=YES;}}]) return Fail(@"contacts_read_failed");
         target=found;if (!target) return Fail(@"item_not_found");
-        if ([op isEqual:@"get"]) return @{@"ok":@YES,@"item":rows[0]};
+        if ([op isEqual:@"get"]) return @{@"ok":@YES,@"item":Contact(target,targetContainer)};
     }
     CNMutableContact *edited=target?[target mutableCopy]:[CNMutableContact new];
-    CNSaveRequest *save=[CNSaveRequest new]; NSDictionary *fields=q[@"fields"]?:@{};
+    CNSaveRequest *save=[CNSaveRequest new];
     if ([op isEqual:@"delete"]) [save deleteContact:edited];
     else if ([op isEqual:@"create"] || [op isEqual:@"update"]) {
-        NSSet *keys=[NSSet setWithArray:@[@"given_name",@"family_name",@"organization",@"emails",@"phones"]];
-        for (NSString *key in fields) if (![keys containsObject:key]) return Fail(@"unsupported_field");
-        for (NSString *key in @[@"given_name",@"family_name",@"organization"]) if (fields[key] && (![fields[key] isKindOfClass:NSString.class] || [fields[key] length]>1000)) return Fail(@"invalid_field");
-        if (fields[@"given_name"]) edited.givenName=fields[@"given_name"];
-        if (fields[@"family_name"]) edited.familyName=fields[@"family_name"];
-        if (fields[@"organization"]) edited.organizationName=fields[@"organization"];
-        for (NSString *key in @[@"emails",@"phones"]) if (fields[key]) {
-            if (![fields[key] isKindOfClass:NSArray.class] || [fields[key] count]>50) return Fail(@"invalid_field");
-            NSMutableArray *values=[NSMutableArray array];
-            for (id value in fields[key]) {
-                if (![value isKindOfClass:NSDictionary.class] || !Text(value[@"value"]) || ![value[@"label"] isKindOfClass:NSString.class]) return Fail(@"invalid_field");
-                id data=[key isEqual:@"phones"]?[CNPhoneNumber phoneNumberWithStringValue:value[@"value"]]:value[@"value"];
-                [values addObject:[CNLabeledValue labeledValueWithLabel:value[@"label"] value:data]];
-            }
-            if ([key isEqual:@"emails"]) edited.emailAddresses=values; else edited.phoneNumbers=values;
-        }
-        if (!edited.givenName.length && !edited.familyName.length && !edited.organizationName.length) return Fail(@"name_required");
+        NSDictionary *checked=ApplyContactFields(q,edited,targetContainer);
+        if (checked) return checked;
         if ([op isEqual:@"create"]) {
             if (![selected containsObject:q[@"container_id"]]) return Fail(@"container_not_selected");
             targetContainer=q[@"container_id"];[save addContact:edited toContainerWithIdentifier:targetContainer];
@@ -111,7 +158,7 @@ static NSDictionary *Reminders(NSDictionary *q) {
     if ([q[@"operation"] isEqual:@"containers"]) {
         NSMutableArray *rows=[NSMutableArray array];
         for (EKCalendar *c in [store calendarsForEntityType:EKEntityTypeReminder]) [rows addObject:@{@"id":c.calendarIdentifier,@"title":c.title?:@"",@"source":c.source.title?:@"",@"writable":@(c.allowsContentModifications)}];
-        return @{@"ok":@YES,@"containers":rows,@"system_default":store.defaultCalendarForNewReminders.calendarIdentifier?:@""};
+        return @{@"ok":@YES,@"containers":rows,@"mac_write_protocol":@1,@"system_default":store.defaultCalendarForNewReminders.calendarIdentifier?:@""};
     }
     BOOL directGet=[q[@"operation"] isEqual:@"get"] && !q[@"container_ids"];
     if (!directGet && !IDs(q[@"container_ids"])) return Fail(@"selection_required");
@@ -263,16 +310,20 @@ int ZSRunLocalServiceRequest(NSString *directory, BOOL readOnly) {
     NSError *error=nil;if (!ZSPrivateDirectory(directory,NO,&error)) return 2;
     NSString *output=[directory stringByAppendingPathComponent:@"response.json"];
     if ([[NSFileManager defaultManager] fileExistsAtPath:output]) return 2;
-    NSDictionary *q=ZSReadObject([directory stringByAppendingPathComponent:@"request.json"],65536,&error);
+    NSData *packet=ZSReadData([directory stringByAppendingPathComponent:@"request.json"],65536,YES,&error);
+    id decoded=packet?[NSJSONSerialization JSONObjectWithData:packet options:0 error:&error]:nil;
+    NSDictionary *q=[decoded isKindOfClass:NSDictionary.class]?decoded:nil;
     [NSApplication sharedApplication];[NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
     NSDictionary *result=nil;
     NSSet *ops=[NSSet setWithArray:readOnly?@[@"containers",@"list",@"get"]:@[@"containers",@"list",@"get",@"create",@"update",@"delete"]];
     if (!q || ![ops containsObject:q[@"operation"]] || (q[@"fields"] && ![q[@"fields"] isKindOfClass:NSDictionary.class]) || (q[@"query"] && ![q[@"query"] isKindOfClass:NSString.class])) result=Fail(@"invalid_request");
     else @try {
-        if ([q[@"service"] isEqual:@"contacts"]) result=Contacts(q);
-        else if ([q[@"service"] isEqual:@"reminders"]) result=Reminders(q);
-        else if ([q[@"service"] isEqual:@"notes"]) result=Notes(q);
-        else result=Fail(@"unsupported_service");
+        result=ZSGuardedWrite(q,q[@"service"],packet,^NSDictionary *{
+            if ([q[@"service"] isEqual:@"contacts"]) return Contacts(q);
+            if ([q[@"service"] isEqual:@"reminders"]) return Reminders(q);
+            if ([q[@"service"] isEqual:@"notes"]) return Notes(q);
+            return Fail(@"unsupported_service");
+        });
     } @catch (NSException *exception) {(void)exception;result=Fail(@"native_operation_failed");}
     if (!ZSWriteObject(output,result,&error)) return 2;
     return [result[@"ok"] boolValue]?0:1;

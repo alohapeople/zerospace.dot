@@ -257,11 +257,14 @@ def load_and_validate_manifest(data: bytes) -> Manifest:
         fail("manifest_invalid", component="assets", phase="manifest", detail="duplicate asset id")
     iteration = int(root["release_id"].rsplit("+", 1)[0].rsplit(".", 1)[1])
     if "native-host-bundle" in ids or iteration >= 196:
-        from .app_host import MINIMAL_HOST_ARCHIVE, MINIMAL_HOST_SOURCE, MINIMAL_HOST_VERSION
+        from .app_host import APPROVED_HOST_ARCHIVES, MINIMAL_HOST_VERSION
         inventory = {asset.id: asset for asset in assets}
-        for name, digest in (("native-host-bundle", MINIMAL_HOST_ARCHIVE), ("native-host-source", MINIMAL_HOST_SOURCE)):
-            host = inventory.get(name)
-            if (host is None or host.version != MINIMAL_HOST_VERSION or host.sha256 != digest
+        bundle = inventory.get("native-host-bundle")
+        source = inventory.get("native-host-source")
+        expected = APPROVED_HOST_ARCHIVES.get(bundle.sha256) if bundle is not None else None
+        for name, host in (("native-host-bundle", bundle), ("native-host-source", source)):
+            if (host is None or host.version != MINIMAL_HOST_VERSION or expected is None
+                    or name == "native-host-source" and host.sha256 != expected[0]
                     or not host.required or host.compression != "tar.gz" or host.architecture != "arm64"):
                 fail("manifest_invalid", component=name, phase="manifest", detail="unapproved native host")
     references = {
