@@ -1,6 +1,6 @@
 # ZeroSpace for macOS
 
-ZeroSpace connects Codex on your Mac to local tools and messaging. R279 is the current installer for Apple Silicon. Its minimum target is macOS 14.
+ZeroSpace connects Codex on your Mac to local tools and messaging. R280 is the current installer for Apple Silicon. Its minimum target is macOS 14.
 
 ## Install
 
@@ -38,11 +38,13 @@ Scheduled messages use the same delivery path as internal messages. If a connect
 
 R279 separates Task, routine and pending-item state from conversation-log ingestion. Its data service provides queries and reporting for this state. It also refreshes the model gateway and the workspace role guides.
 
+R280 improves Task watch updates for local turns and prioritizes remote conversations that have never been read. Task data reports evidence references and participant log paths, so Watch can expose them without reading log content. It also aligns tools in Task-opened conversations with the desktop app, stops Claude retries after quota exhaustion, correctly delivers changed desktop notes to Claude, handles Antigravity tool requests and cache token reporting, and reports an error when an Antigravity turn ends without a response.
+
 You can give Zero a name and an optional emoji, or restore 🌑 Zero.
 
 If your Dot link predates the cloud relay, pair again. Existing cloud links remain active. Updating the onboarding text does not rewrite an existing Dot automation. Only forward requests the user has authorized. The new automation trusts original requests from ZeroSpace conversations for the specific action requested.
 
-Run the same commands to update an existing installation directly to R279. The launcher submits the verified release to the installed Doctor and prints its receipt. Check progress with:
+Run the same commands to update an existing installation directly to R280. The launcher submits the verified release to the installed Doctor and prints its receipt. Check progress with:
 
 ```sh
 "$HOME/Library/Application Support/ZeroSpace/bin/zerospace" doctor update --json
