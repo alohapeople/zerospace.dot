@@ -1,6 +1,6 @@
 # ZeroSpace for macOS
 
-ZeroSpace connects Codex on your Mac to local tools and messaging. R281 is the current installer for Apple Silicon. Its minimum target is macOS 14.
+ZeroSpace connects Codex on your Mac to local tools and messaging. R282 is the current installer for Apple Silicon. Its minimum target is macOS 14.
 
 ## Install
 
@@ -44,11 +44,13 @@ Service recovery now tolerates heartbeat timestamps changing while the superviso
 
 R281 corrects app-server selection, reports unapplied Task close requests, requests complete Antigravity tools and preserves Antigravity sessions across turns. It updates Claude quota reading, warns about small local-model context windows without blocking, verifies openings of models without effort levels, creates participant log files at registration, and identifies agent-authored first messages. A repeated close notice can still occur if the earlier signal cannot be removed or maintenance sees the creation/removal interval; in normal operation only the latest request is announced.
 
+R282 preserves the selected context window before gateway startup, groups local models at the end of the picker, prevents retries for Claude length rejection, adds OpenAI quota observations to Intelligence, and provides read-only license and user data in Watch. The marked model catalog remains valid for up to 30 days without the gateway subject to Codex cache identity checks. Quota follows Status for the latest readable observation; if the bounded read cannot establish it, no quota is shown. Unreadable records can be skipped by both paths, an accepted limit. Among agent conversations, only Zero reads user contact details.
+
 You can give Zero a name and an optional emoji, or restore 🌑 Zero.
 
 If your Dot link predates the cloud relay, pair again. Existing cloud links remain active. Updating the onboarding text does not rewrite an existing Dot automation. Only forward requests the user has authorized. The new automation trusts original requests from ZeroSpace conversations for the specific action requested.
 
-Run the same commands to update an existing installation directly to R281. The launcher submits the verified release to the installed Doctor and prints its receipt. Check progress with:
+Run the same commands to update an existing installation directly to R282. The launcher submits the verified release to the installed Doctor and prints its receipt. Check progress with:
 
 ```sh
 "$HOME/Library/Application Support/ZeroSpace/bin/zerospace" doctor update --json

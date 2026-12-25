@@ -493,7 +493,7 @@ def make_app_tar(repo: Path, wheel: Path, output: Path, epoch: int, *, audio_ada
         raise SystemExit("The model gateway source inventory is missing.")
     dependencies = model_gateway_dependencies or prepare_model_gateway(repo, output.parent)
     product_files = ["package.json", "package-lock.json", "THIRD_PARTY_NOTICES.md",
-                     *["src/" + name for name in ("gateway.mjs", "intelligence.mjs", "antigravity.mjs", "atomic.mjs", "ollama.mjs", "ollama-catalog.mjs", "server.mjs", "session.mjs", "protocol.mjs", "catalog.mjs", "models.mjs", "search.mjs", "image-history.mjs", "catalog-observation.mjs", "workspace-harness.mjs")],
+                     *["src/" + name for name in ("gateway.mjs", "intelligence.mjs", "antigravity.mjs", "atomic.mjs", "ollama.mjs", "ollama-catalog.mjs", "server.mjs", "session.mjs", "protocol.mjs", "catalog.mjs", "models.mjs", "search.mjs", "image-history.mjs", "catalog-observation.mjs", "workspace-harness.mjs", "catalog-cache.mjs")],
                      *["scripts/" + name for name in ("bridge_config.py", "runtime_paths.py", "picker.py")]]
     for name in product_files:
         members.append(("payload/model-gateway/" + name, gateway / name))
