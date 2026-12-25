@@ -615,6 +615,20 @@ def resolve_channel_app(expected_home: Path, *, deadline: float | None = None,
                 reason = exc.reason
             continue
         contexts.append(context)
+    # One app can run further app-servers under its own helpers, such as Spot in
+    # Resources. Its own server is a child of the app or of one of its framework
+    # helpers. Separate app processes stay apart.
+    def own(context):
+        if context.server.ppid == context.app.pid:
+            return True
+        try:
+            parent = _read_process(context.server.ppid).executable
+        except ActiveAppError:
+            return False
+        return parent.is_relative_to(context.bundle / 'Contents/Frameworks')
+    preferred = [context for context in contexts if own(context)]
+    apps = {context.app for context in preferred}
+    contexts = preferred + [context for context in contexts if context.app not in apps]
     if len(contexts) == 1:
         selected = contexts[0]
     elif contexts and owner_rollout is not None:
