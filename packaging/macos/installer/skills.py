@@ -92,7 +92,7 @@ SPECS = (TASK, MESSAGING, CHANNEL, AUTOMATION, MAIL, CALENDAR, *LOCAL_SERVICES,
          DOCTOR, SECRETS, INBOX_ZERO, BROWSER, DESKTOP, DATA)
 WORKSPACE_LAUNCHERS = ("zerospace-memory", "zerospace-intelligence", "zerospace-simulator")
 WORKSPACE_SKILLS = ("zerospace-access", "zerospace-routines", *WORKSPACE_LAUNCHERS, "zerospace-relay", "zerospace-dot-workers",
-                    "zerospace-antigravity", "zerospace-ollama", "zerospace-license")
+                    "zerospace-antigravity", "zerospace-local-models", "zerospace-license")
 # Old receipts and transaction journals may still refer to retired skills.
 KNOWN_SPECS = tuple(dict.fromkeys((*SPECS, *DESKTOP_GENERATION, CLAUDE, LINKS)))
 KNOWN_NAMES = frozenset(spec.name for spec in KNOWN_SPECS)

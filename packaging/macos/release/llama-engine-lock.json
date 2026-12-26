@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "engine": "llama.cpp",
+  "build_number": 13710,
+  "commit": "5090ef2882aa8c665218b633b840ef48afd186c0",
+  "source": {
+    "name": "llama.cpp-5090ef2882aa.tar.gz",
+    "url": "https://github.com/ggml-org/llama.cpp/archive/5090ef2882aa8c665218b633b840ef48afd186c0.tar.gz",
+    "size": 41891107,
+    "sha256": "3b230dbffd305a90c44c321115693bd22982bf438c45766a9d85d4a00c2e4d77"
+  },
+  "patches": [
+    {
+      "title": "Loyal explicit-post sign mode patch",
+      "file": "llama/loyal-explicit-post.patch",
+      "sha256": "be600c715f03d9bb48947a3b0138f11d78d43692a6c2235b474e8f891f3ef720",
+      "license": "Apache-2.0",
+      "license_file": "llama/LICENSE-loyal"
+    }
+  ],
+  "artifact": {
+    "name": "zerospace-llama-server-b13710-darwin-arm64.tar.gz",
+    "size": 7130902,
+    "sha256": "d317420b3f06b48fbc1ca7bb70bfdcb5f7520d376418496022d53884f72d380a"
+  }
+}

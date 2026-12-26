@@ -1473,7 +1473,8 @@ def _metadata(manifest: Manifest, manifest_bytes: bytes, source: Path, root: Pat
     critical = []
     for relative in ("bin/zerospace", "toolchain/python/bin/python3.13", "toolchain/node/bin/node",
                      "toolchain/ffmpeg/bin/ffmpeg", "app/libexec/mail.js", "app/libexec/mail-compose.applescript", "app/libexec/local-notes.js",
-                     "app/libexec/zerospace-native-service", "app/libexec/zerospace-service", (Path('app') / GATEWAY_EXECUTABLE).as_posix()):
+                     "app/libexec/zerospace-native-service", "app/libexec/zerospace-service", "app/libexec/zerospace-llama-server",
+                     (Path('app') / GATEWAY_EXECUTABLE).as_posix()):
         path = root / relative
         if path.is_file():
             critical.append({"path": relative, "size": path.stat().st_size, "sha256": sha256_file(path), "mode": f"0{path.stat().st_mode & 0o777:03o}"})
@@ -3072,6 +3073,8 @@ def _run_cli(argv: list[str], *, chat_send: bool = False) -> int:
     gateway.add_argument("--codex-home")
     gateway.add_argument("--no-codex", action="store_true")
     gateway.add_argument("--wait-health", type=float, default=0)
+    local = subparsers.add_parser("local-models", allow_abbrev=False, add_help=False)
+    local.add_argument("local_arguments", nargs=argparse.REMAINDER)
     gateway.add_argument("--json", action="store_true")
     doctor = subparsers.add_parser("doctor")
     doctor.add_argument("--json", action="store_true")
@@ -3324,6 +3327,10 @@ def _run_cli(argv: list[str], *, chat_send: bool = False) -> int:
             if value is not None:
                 command.extend(["--" + field, value])
         return subprocess.run(command, stdin=subprocess.DEVNULL).returncode
+    if args.command == "local-models":
+        command = [str(root / "app/venv/bin/python"), "-B", "-X", "pycache_prefix=/dev/null", "-I", "-m",
+                   "zerospace_models.local_models", "--root", str(root), *args.local_arguments]
+        return subprocess.run(command, stdin=subprocess.DEVNULL, check=False).returncode
     if args.command == "model-gateway":
         command = [str(root / "app/venv/bin/python"), "-B", "-X", "pycache_prefix=/dev/null", "-I", "-m", "zerospace_models.setup", args.gateway_operation, "--root", str(root)]
         if args.codex_home:

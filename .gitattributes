@@ -3,3 +3,6 @@
 *.py text eol=lf
 *.md text eol=lf
 *.png binary
+
+# Preserve the upstream Loyal license bytes, including CRLF.
+/packaging/macos/llama/LICENSE-loyal -text

@@ -430,10 +430,41 @@ def prepare_model_gateway(repo: Path, work: Path, *, node: Path | None = None, n
     return target / "node_modules"
 
 
+# Every gateway source ships. A test compares this list with the source folder.
+GATEWAY_SOURCES = ("antigravity.mjs", "atomic.mjs", "omlx.mjs", "catalog-cache.mjs", "catalog-observation.mjs", "catalog.mjs",
+                   "gateway.mjs", "image-history.mjs", "intelligence.mjs", "local-engine.mjs", "models.mjs",
+                   "ollama-catalog.mjs", "ollama.mjs", "protocol.mjs", "search.mjs", "server.mjs", "session.mjs",
+                   "workspace-harness.mjs")
+ENGINE_PAYLOAD = (("llama-server", "payload/libexec/zerospace-llama-server", 0o755),
+                  ("engine.json", "payload/libexec/llama-engine.json", 0o644),
+                  ("LICENSES.txt", "payload/libexec/llama-server-LICENSES.txt", 0o644))
+
+
+def _engine_module(repo: Path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("zerospace_engine_build", repo / "packaging/macos/build_engine.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def engine_files(repo: Path, archive: Path) -> dict[str, bytes]:
+    """The local model server, only if it is the exact archive the lock records."""
+    engine = _engine_module(repo)
+    return engine.read_members(archive, engine.load_lock(repo / "packaging/macos/release/llama-engine-lock.json"))
+
+
+def engine_archive(repo: Path, cache: Path) -> Path:
+    lock = _engine_module(repo).load_lock(repo / "packaging/macos/release/llama-engine-lock.json")
+    archive = cache / lock["artifact"]["name"]
+    engine_files(repo, archive)  # fail before the slow steps
+    return archive
+
+
 def make_app_tar(repo: Path, wheel: Path, output: Path, epoch: int, *, audio_adapter: Path | None = None,
                  native_service: Path | None = None, lifecycle_service: Path | None = None,
                  development_assets=(), model_gateway_dependencies: Path | None = None,
-                 gateway_bundle: Path | None = None) -> None:
+                 gateway_bundle: Path | None = None, engine: Path | None = None) -> None:
     members: list[tuple[str, Path]] = [(f"payload/{wheel.name}", wheel)]
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from installer.skills import BROWSER, SPECS, WORKSPACE_LAUNCHERS, WORKSPACE_SKILLS, inventory
@@ -480,6 +511,9 @@ def make_app_tar(repo: Path, wheel: Path, output: Path, epoch: int, *, audio_ada
     for name in WORKSPACE_SKILLS:
         members.append((f"payload/workspace/skills/{name}/SKILL.md",
                         repo / ".agents/skills" / name / "SKILL.md"))
+        interface = repo / ".agents/skills" / name / "agents/openai.yaml"
+        if interface.is_file():  # the name the skill list shows
+            members.append((f"payload/workspace/skills/{name}/agents/openai.yaml", interface))
     for name in WORKSPACE_LAUNCHERS:
         launcher = f"payload/workspace/skills/{name}/scripts/{name}"
         members.append((launcher, repo / ".agents/skills" / name / "scripts" / name))
@@ -493,7 +527,7 @@ def make_app_tar(repo: Path, wheel: Path, output: Path, epoch: int, *, audio_ada
         raise SystemExit("The model gateway source inventory is missing.")
     dependencies = model_gateway_dependencies or prepare_model_gateway(repo, output.parent)
     product_files = ["package.json", "package-lock.json", "THIRD_PARTY_NOTICES.md",
-                     *["src/" + name for name in ("gateway.mjs", "intelligence.mjs", "antigravity.mjs", "atomic.mjs", "ollama.mjs", "ollama-catalog.mjs", "server.mjs", "session.mjs", "protocol.mjs", "catalog.mjs", "models.mjs", "search.mjs", "image-history.mjs", "catalog-observation.mjs", "workspace-harness.mjs", "catalog-cache.mjs")],
+                     *["src/" + name for name in GATEWAY_SOURCES],
                      *["scripts/" + name for name in ("bridge_config.py", "runtime_paths.py", "picker.py")]]
     for name in product_files:
         members.append(("payload/model-gateway/" + name, gateway / name))
@@ -510,6 +544,12 @@ def make_app_tar(repo: Path, wheel: Path, output: Path, epoch: int, *, audio_ada
                     info = tarfile.TarInfo("payload/audio-adapter.json")
                     info.size, info.mode, info.mtime = len(descriptor), 0o644, epoch
                     archive.addfile(info, io.BytesIO(descriptor))
+                if engine is not None:
+                    files = engine_files(repo, engine)
+                    for source_name, member_name, mode in ENGINE_PAYLOAD:
+                        info = tarfile.TarInfo(member_name)
+                        info.size, info.mode, info.mtime = len(files[source_name]), mode, epoch
+                        archive.addfile(info, io.BytesIO(files[source_name]))
                 memory_wheel = repo / "packaging/macos/build-tools/sqlite_vec-0.1.9-py3-none-macosx_11_0_arm64.whl"
                 verify(memory_wheel, 165434, "1d52e30513bae4cc9778ddbf6145610434081be4c3afe57cd877893bad9f6b6c")
                 with zipfile.ZipFile(memory_wheel) as whl:
@@ -680,6 +720,7 @@ def build(args: argparse.Namespace) -> None:
         raise SystemExit("zerospace version invalid")
     verify(repo / "plugins/whatsapp_baileys/package-lock.json", 58_266, "59ad61b8c76b9c1c38453ca0fc7d54a88efa7428f1c33a041ee4cdc36e90ce49")
     verify(repo / "plugins/whatsapp_baileys/package.json", 384, "0f2f87eaac133a18e0e9b0419700e8e7522b25f725b113945a7acd82c9c7bd77")
+    local_engine = engine_archive(repo, cache)
     output.mkdir(parents=True, mode=0o700)
     python = Path(os.environ.get("ZEROSPACE_RELEASE_PYTHON", os.sys.executable)).resolve()
     work = Path(tempfile.mkdtemp(prefix="zerospace-release-build-", dir=output.parent))
@@ -712,7 +753,7 @@ def build(args: argparse.Namespace) -> None:
         subprocess.run(['/bin/sh', str(repo / 'packaging/macos/services/gateway/build.sh'), str(gateway_bundle)], check=True)
         make_app_tar(repo, project_wheel, app_tar, args.source_date_epoch, audio_adapter=audio_adapter, native_service=native_service,
                      lifecycle_service=lifecycle_service, development_assets=task_development_assets(repo, cache),
-                     model_gateway_dependencies=gateway_dependencies, gateway_bundle=gateway_bundle)
+                     model_gateway_dependencies=gateway_dependencies, gateway_bundle=gateway_bundle, engine=local_engine)
         installer = output / "zerospace-installer-1.1.0.pyz"
         make_zipapp(repo, installer)
         bootstrap = output / "zerospace-bootstrap-1.1.0.sh"
@@ -792,6 +833,10 @@ def build(args: argparse.Namespace) -> None:
             notice_lines.append(f"- {item['filename']}: {item['url']}")
         notice_lines.extend(["", "Node runtime packages:"])
         notice_lines.extend(f"- {row['name']} {row['version']}: {row['license']} (vendor-direct)" for row in npm_rows)
+        engine_lock = json.loads((repo / "packaging/macos/release/llama-engine-lock.json").read_text())
+        notice_lines.append(f"llama.cpp b{engine_lock['build_number']} ({engine_lock['commit']}): MIT, with "
+                            + ", ".join(f"{p['title']} ({p['license']})" for p in engine_lock["patches"])
+                            + ". License texts are in app/libexec/llama-server-LICENSES.txt.")
         notice_lines.append("EmbeddingGemma 2 text INT8: Apache-2.0. Private runtime licenses are included in the model bundle.")
         notice_lines.extend(["", "FFmpeg n8.1.2-1: GPL-3.0-or-later (vendor-direct)", "Whisper model: NOASSERTION (vendor-direct)", ""])
         notices.write_text("\n".join(notice_lines), encoding="utf-8")

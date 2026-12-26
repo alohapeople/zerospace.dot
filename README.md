@@ -1,6 +1,6 @@
 # ZeroSpace for macOS
 
-ZeroSpace connects Codex on your Mac to local tools and messaging. R282 is the current installer for Apple Silicon. Its minimum target is macOS 14.
+ZeroSpace connects Codex on your Mac to local tools and messaging. R283 is the current installer for Apple Silicon. Its minimum target is macOS 14.
 
 ## Install
 
@@ -46,11 +46,33 @@ R281 corrects app-server selection, reports unapplied Task close requests, reque
 
 R282 preserves the selected context window before gateway startup, groups local models at the end of the picker, prevents retries for Claude length rejection, adds OpenAI quota observations to Intelligence, and provides read-only license and user data in Watch. The marked model catalog remains valid for up to 30 days without the gateway subject to Codex cache identity checks. Quota follows Status for the latest readable observation; if the bounded read cannot establish it, no quota is shown. Unreadable records can be skipped by both paths, an accepted limit. Among agent conversations, only Zero reads user contact details.
 
+### R283: Local models and Tasks
+
+**Local models**
+
+- ZeroSpace includes its own local engine for GGUF models and supports oMLX for MLX models. Ollama and Atomic Chat remain available. The selector groups all four local providers at the end as `Zerospace · name`, `Ollama · name`, `Atomic · name` and `oMLX · name`.
+- The Local Models skill replaces the Ollama skill and covers all four providers. For the built-in engine it guides model recommendations for the Mac, downloads from Hugging Face, memory estimates, loading, tuning, removal and engine updates. It accounts for other loaded local models when assessing available memory.
+- Existing GGUF files can be registered in place without copying them; Ollama safetensors files cannot be used with the built-in GGUF engine. The built-in engine keeps one model in memory, unloads it after five minutes by default, and can save prompt readings on disk with shared cache pruning.
+- A dedicated Job can use any of the four local providers. It receives the current assignment and its tools, without ZeroSpace instructions or previous assignments.
+- With reasoning set to `none`, some models such as Mellum2.1 may still reason internally. The gateway removes the reasoning and returns the completed answer; this does not save processing time.
+- Doctor checks the built-in engine, its process and registered models.
+
+**Tasks**
+
+- Closing a Task no longer waits for participants' running turns. Its dedicated conversation is archived when its latest turn ends. Access replies are preserved through the ordinary close flow.
+- A failed or interrupted turn notifies the conversation that created the work, including Dot. It does not notify a worker that only returned a result.
+
+**Known limits**
+
+- Memory estimates are approximate, particularly for hybrid models. Newly registered GGUF models default to a context of 32,768 tokens; the skill proposes a fitting context before loading.
+- Cut-turn notices are sent immediately, even when the recipient's quota is exhausted. If the first Access delivery process dies before recording acceptance and the Task closes at the same moment, its automatic reply may be lost. A cloud conversation outside Dot may have its notice routed to Dot when the link is active and the local catalogue is readable.
+- The installed-version verification of a real Ollama model after recovery and a real oMLX key remains pending. The panel, Loyal requantization and Jobs inside an already open conversation are not included.
+
 You can give Zero a name and an optional emoji, or restore 🌑 Zero.
 
 If your Dot link predates the cloud relay, pair again. Existing cloud links remain active. Updating the onboarding text does not rewrite an existing Dot automation. Only forward requests the user has authorized. The new automation trusts original requests from ZeroSpace conversations for the specific action requested.
 
-Run the same commands to update an existing installation directly to R282. The launcher submits the verified release to the installed Doctor and prints its receipt. Check progress with:
+Run the same commands to update an existing installation directly to R283. The launcher submits the verified release to the installed Doctor and prints its receipt. Check progress with:
 
 ```sh
 "$HOME/Library/Application Support/ZeroSpace/bin/zerospace" doctor update --json

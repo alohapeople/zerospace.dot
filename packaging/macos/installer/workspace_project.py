@@ -219,11 +219,14 @@ def _link_project_skill(workspace, resources, name):
             raise Pending("workspace_skill_conflict") from None
 
 
-def _retire_task_to_skill_link(workspace, resources):
+RETIRED_SKILLS = (("zerospace-task-to-skill", "zerospace-routines"), ("zerospace-ollama", "zerospace-local-models"))
+
+
+def _retire_skill_link(workspace, resources, name, replacement):
     """Unlink only the stale project link that this installer used to publish."""
     bundled = Path(resources) / "skills"
-    retired = bundled / "zerospace-task-to-skill"
-    if not (bundled / "zerospace-routines/SKILL.md").is_file() or (retired / "SKILL.md").is_file():
+    retired = bundled / name
+    if not (bundled / replacement / "SKILL.md").is_file() or (retired / "SKILL.md").is_file():
         return
     parent = workspace / ".agents" / "skills"
     _safe_directory(parent.parent)
@@ -924,7 +927,8 @@ def prepare(root, workspace, resources, *, test, rpc=None, control=None, lease_r
                 # Link only the current package inventory, never arbitrary folders.
                 for spec in SPECS:
                     _link_project_skill(workspace, Path(root) / "app", spec.name)
-                _retire_task_to_skill_link(workspace, resources)
+                for retired, replacement in RETIRED_SKILLS:
+                    _retire_skill_link(workspace, resources, retired, replacement)
                 def mark_reload(changed):
                     if existing_thread and not record["test"]:
                         record.update(reload_pending=True)  # durable before the first document changes; cleared only when a new session is shown

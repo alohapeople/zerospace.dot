@@ -1344,6 +1344,8 @@ def classify_cli(arguments: list[str]) -> str:
         return "EX"          # these change the route, start sessions or install a host; status only reads
     if command == "doctor" and len(arguments) > 1 and not arguments[1].startswith("--") and arguments[1] != "status":
         return "USAGE"
+    if command == "local-models":
+        return "SH"  # Its registry has its own lock; the runtime must stay in place while it runs.
     if command == "model-gateway":
         return "SH" if arguments[1:2] in (["status"], ["models"]) else "EX" if arguments[1:2] in (["install"], ["migrate"], ["refresh"], ["uninstall"], ["rollback"]) else "USAGE"
     if command == "credentials":
