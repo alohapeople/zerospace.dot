@@ -16,23 +16,34 @@ from pathlib import Path
 
 PREPARE_TIMEOUT = 4 * 3600      # download + runtime; an interrupted run keeps its partial files and resumes on the next update
 RETIRE_TIMEOUT = 1800
+OBSERVE_TIMEOUT = 15  # One deadline for startup, configuration and cold MLX imports.
 
 
 _PROBE = """
+import os
 import sys
 from pathlib import Path
 from zerospace_mail import model, settings
 
-cfg = settings.load(Path(sys.argv[1]))
+def import_in_place(command, *, env, **kwargs):
+    # Keep the model's isolated command and environment. Replace this process
+    # so Doctor owns the importer directly, even when checking an older app.
+    os.execve(command[0], command, env)
+
+try:
+    cfg = settings.load(Path(sys.argv[1]))
+except (settings.SettingsError, ValueError, TypeError, AttributeError):
+    raise SystemExit(os.EX_CONFIG)
 spec = model.spec_for(cfg.local_model_repo, cfg.local_model_revision)
-ready = bool(cfg.local_python and cfg.local_model_dir and spec and model.runtime_importable(
-    Path(cfg.local_python), Path(cfg.local_model_dir), spec, timeout=5
-))
-raise SystemExit(0 if ready else 1)
+if not spec or not all(isinstance(p, str) and p for p in (cfg.local_python, cfg.local_model_dir)):
+    raise SystemExit(os.EX_CONFIG)
+model.runtime_importable(Path(cfg.local_python), Path(cfg.local_model_dir), spec, runner=import_in_place)
+# A successful exec never returns. Missing or unlaunchable interpreters do.
+raise SystemExit(os.EX_UNAVAILABLE)
 """
 
 
-def observe_runtime(root: Path, *, run=subprocess.run) -> tuple[bool, str | None] | None:
+def observe_runtime(root: Path, *, run=subprocess.run) -> tuple[bool | None, str | None] | None:
     """Check imports in the configured local model interpreter without loading weights."""
     config = root / "config"
     path = config / "mail-classification.toml"
@@ -49,10 +60,14 @@ def observe_runtime(root: Path, *, run=subprocess.run) -> tuple[bool, str | None
         return None
     try:
         result = run([str(root / "app/venv/bin/python"), "-B", "-X", "pycache_prefix=/dev/null", "-I", "-c", _PROBE, str(config)],
-                     capture_output=True, timeout=8, check=False)
+                     capture_output=True, timeout=OBSERVE_TIMEOUT, check=False)
     except subprocess.TimeoutExpired:
-        return False, "mail_classifier_runtime_timeout"
+        return None, "mail_classifier_runtime_timeout"
     except (OSError, subprocess.SubprocessError):
+        return False, "mail_classifier_runtime_unavailable"
+    if result.returncode == os.EX_CONFIG:
+        return False, "mail_classifier_configuration_invalid"
+    if result.returncode == os.EX_UNAVAILABLE:
         return False, "mail_classifier_runtime_unavailable"
     return (True, None) if result.returncode == 0 else (False, "mail_classifier_import_failed")
 

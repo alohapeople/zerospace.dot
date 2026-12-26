@@ -1,6 +1,6 @@
 # ZeroSpace for macOS
 
-ZeroSpace connects Codex on your Mac to local tools and messaging. R283 is the current installer for Apple Silicon. Its minimum target is macOS 14.
+ZeroSpace connects Codex on your Mac to local tools and messaging. R284 is the current installer for Apple Silicon. Its minimum target is macOS 14.
 
 ## Install
 
@@ -66,13 +66,21 @@ R282 preserves the selected context window before gateway startup, groups local 
 
 - Memory estimates are approximate, particularly for hybrid models. Newly registered GGUF models default to a context of 32,768 tokens; the skill proposes a fitting context before loading.
 - Cut-turn notices are sent immediately, even when the recipient's quota is exhausted. If the first Access delivery process dies before recording acceptance and the Task closes at the same moment, its automatic reply may be lost. A cloud conversation outside Dot may have its notice routed to Dot when the link is active and the local catalogue is readable.
-- The installed-version verification of a real Ollama model after recovery and a real oMLX key remains pending. The panel, Loyal requantization and Jobs inside an already open conversation are not included.
+- The installed-version verification of a real Ollama model after recovery and a real oMLX key remains pending. R283 did not include the panel, Loyal requantization or Jobs inside an already open conversation.
+
+### R284 · ZeroSpace Panel for Mac
+
+Open `~/Applications/ZeroSpace Panel.app` or run `"$HOME/Library/Application Support/ZeroSpace/bin/zerospace" panel` in Terminal. The installer includes the signed app. No separate build is needed.
+
+- The home view shows savings, hours and the hourly rate for the selected period. Explore Tasks, Routines, To-dos, Users and licenses, Models and Memory from the same window.
+- The panel receives live updates from ZeroSpace Data while the window is open. It preserves filters and expanded rows as records change and reconnects after an interruption.
+- If the panel is moved or removed, other ZeroSpace services can still start. Reinstalling the same release can restore a missing panel without replacing an unrelated app at its destination.
 
 You can give Zero a name and an optional emoji, or restore 🌑 Zero.
 
 If your Dot link predates the cloud relay, pair again. Existing cloud links remain active. Updating the onboarding text does not rewrite an existing Dot automation. Only forward requests the user has authorized. The new automation trusts original requests from ZeroSpace conversations for the specific action requested.
 
-Run the same commands to update an existing installation directly to R283. The launcher submits the verified release to the installed Doctor and prints its receipt. Check progress with:
+Run the same commands to update an existing installation directly to R284. The launcher submits the verified release to the installed Doctor and prints its receipt. Check progress with:
 
 ```sh
 "$HOME/Library/Application Support/ZeroSpace/bin/zerospace" doctor update --json

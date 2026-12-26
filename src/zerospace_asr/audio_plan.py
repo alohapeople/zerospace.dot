@@ -4,6 +4,11 @@ Use Apple when it is available and supports the selected language. Otherwise, Wh
 the language automatically; the selection neither gates Whisper nor becomes a parameter."""
 from __future__ import annotations
 
+# User-facing locale choices shared by the installer and ZeroSpace Panel.
+LOCALES = ("de_AT de_CH de_DE en_AU en_CA en_GB en_IE en_IN en_NZ en_SG en_US en_ZA "
+           "es_CL es_ES es_MX es_US fr_BE fr_CA fr_CH fr_FR it_CH it_IT ja_JP ko_KR "
+           "pt_BR pt_PT yue_CN zh_CN zh_HK zh_TW").split()
+
 # mlx-whisper 0.4.3 tokenizer.LANGUAGES codes; the interface localizes the display names.
 WHISPER_LANGUAGES = (
     "en zh de es ru ko fr ja pt tr pl ca nl ar sv it id hi fi vi he uk el ms cs ro da hu ta no th ur hr bg lt la mi "

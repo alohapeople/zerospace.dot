@@ -464,7 +464,8 @@ def engine_archive(repo: Path, cache: Path) -> Path:
 def make_app_tar(repo: Path, wheel: Path, output: Path, epoch: int, *, audio_adapter: Path | None = None,
                  native_service: Path | None = None, lifecycle_service: Path | None = None,
                  development_assets=(), model_gateway_dependencies: Path | None = None,
-                 gateway_bundle: Path | None = None, engine: Path | None = None) -> None:
+                 gateway_bundle: Path | None = None, engine: Path | None = None,
+                 panel_files: dict[str, bytes] | None = None) -> None:
     members: list[tuple[str, Path]] = [(f"payload/{wheel.name}", wheel)]
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from installer.skills import BROWSER, SPECS, WORKSPACE_LAUNCHERS, WORKSPACE_SKILLS, inventory
@@ -544,6 +545,14 @@ def make_app_tar(repo: Path, wheel: Path, output: Path, epoch: int, *, audio_ada
                     info = tarfile.TarInfo("payload/audio-adapter.json")
                     info.size, info.mode, info.mtime = len(descriptor), 0o644, epoch
                     archive.addfile(info, io.BytesIO(descriptor))
+                if panel_files is not None:
+                    from installer import panel
+                    if set(panel_files) != panel.FILES:
+                        raise SystemExit("Panel archive inventory invalid")
+                    for name, data in sorted(panel_files.items()):
+                        info = tarfile.TarInfo(f"payload/{panel.NAME}/{name}")
+                        info.size, info.mode, info.mtime = len(data), 0o755 if name == panel.EXE else 0o644, epoch
+                        archive.addfile(info, io.BytesIO(data))
                 if engine is not None:
                     files = engine_files(repo, engine)
                     for source_name, member_name, mode in ENGINE_PAYLOAD:
@@ -721,6 +730,9 @@ def build(args: argparse.Namespace) -> None:
     verify(repo / "plugins/whatsapp_baileys/package-lock.json", 58_266, "59ad61b8c76b9c1c38453ca0fc7d54a88efa7428f1c33a041ee4cdc36e90ce49")
     verify(repo / "plugins/whatsapp_baileys/package.json", 384, "0f2f87eaac133a18e0e9b0419700e8e7522b25f725b113945a7acd82c9c7bd77")
     local_engine = engine_archive(repo, cache)
+    sys.path.insert(0, str(repo / "packaging/macos"))
+    import build_panel
+    panel_files = build_panel.read_members(repo, cache)
     output.mkdir(parents=True, mode=0o700)
     python = Path(os.environ.get("ZEROSPACE_RELEASE_PYTHON", os.sys.executable)).resolve()
     work = Path(tempfile.mkdtemp(prefix="zerospace-release-build-", dir=output.parent))
@@ -753,7 +765,8 @@ def build(args: argparse.Namespace) -> None:
         subprocess.run(['/bin/sh', str(repo / 'packaging/macos/services/gateway/build.sh'), str(gateway_bundle)], check=True)
         make_app_tar(repo, project_wheel, app_tar, args.source_date_epoch, audio_adapter=audio_adapter, native_service=native_service,
                      lifecycle_service=lifecycle_service, development_assets=task_development_assets(repo, cache),
-                     model_gateway_dependencies=gateway_dependencies, gateway_bundle=gateway_bundle, engine=local_engine)
+                     model_gateway_dependencies=gateway_dependencies, gateway_bundle=gateway_bundle, engine=local_engine,
+                     panel_files=panel_files)
         installer = output / "zerospace-installer-1.1.0.pyz"
         make_zipapp(repo, installer)
         bootstrap = output / "zerospace-bootstrap-1.1.0.sh"
@@ -837,6 +850,8 @@ def build(args: argparse.Namespace) -> None:
         notice_lines.append(f"llama.cpp b{engine_lock['build_number']} ({engine_lock['commit']}): MIT, with "
                             + ", ".join(f"{p['title']} ({p['license']})" for p in engine_lock["patches"])
                             + ". License texts are in app/libexec/llama-server-LICENSES.txt.")
+        notice_lines.append("ZeroSpace Panel: Rust dependency licenses and sources in "
+                            "ZeroSpace Panel.app/Contents/Resources/LICENSES.txt and Rust.html.")
         notice_lines.append("EmbeddingGemma 2 text INT8: Apache-2.0. Private runtime licenses are included in the model bundle.")
         notice_lines.extend(["", "FFmpeg n8.1.2-1: GPL-3.0-or-later (vendor-direct)", "Whisper model: NOASSERTION (vendor-direct)", ""])
         notices.write_text("\n".join(notice_lines), encoding="utf-8")

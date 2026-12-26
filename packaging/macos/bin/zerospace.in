@@ -26,7 +26,11 @@ if [ -e "$R/state/installer/maintenance.json" ]; then
     exec "$R/toolchain/python/bin/python3.13" -B -X pycache_prefix=/dev/null -I -s -E "$R/app/zerospace_installer.pyz" maintenance-status "$R"
 fi
 case "${1:-}" in
-    status|check|update|uninstall|dot-link)
+    panel)
+        [ "$#" -eq 1 ] || { echo "Usage: zerospace panel" >&2; exit 2; }
+        exec /usr/bin/open __PANEL_BUNDLE__
+        ;;
+    status|check|update|uninstall|dot-link|local-models)
         exec "$R/toolchain/python/bin/python3.13" -B -X pycache_prefix=/dev/null -I -s -E "$R/app/zerospace_installer.pyz" cli --root-internal "$R" "$@"
         ;;
     doctor)

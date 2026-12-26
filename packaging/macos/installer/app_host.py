@@ -1311,7 +1311,8 @@ def render_launcher(template: str, *, native: bool, bundle: Path | None = None, 
     permissions_host = (bundle or Path.home() / "Applications/ZeroSpace.app") / "Contents/MacOS/ZeroSpace"
     return template.replace("__ZEROSPACE_LAUNCH_PROFILE__", "native_wrapper_v1" if native else "legacy").replace(
         "__NATIVE_EXECUTABLE__", shlex.quote(str(executable))).replace(
-        "__LICENSE_EXECUTABLE__", shlex.quote(str(permissions_host)))
+        "__LICENSE_EXECUTABLE__", shlex.quote(str(permissions_host))).replace(
+        "__PANEL_BUNDLE__", shlex.quote(str(permissions_host.parents[2].with_name("ZeroSpace Panel.app"))))
 
 
 def lifetime_module():
@@ -1508,6 +1509,8 @@ def installed_pair(root: Path, *, metadata: dict | None = None) -> dict:
                 raise ValueError()
         except (OSError, KeyError, TypeError, ValueError):
             fail("HOST_PRODUCT_MISMATCH", component="product", phase="pair")
+    from . import panel
+    panel.verify(root, metadata, allow_missing=True)
     return {"launch_mode":"native_wrapper_v1" if native else "legacy",
             "release_id":metadata["release_id"], "manifest_sha256":metadata["manifest_sha256"],
             "transaction_id":metadata["transaction_id"], "installed_components":metadata["installed_components"],

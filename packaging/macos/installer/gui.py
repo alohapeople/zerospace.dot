@@ -10,6 +10,13 @@ import subprocess
 import tempfile
 import time
 
+try:
+    from .audio_plan import LOCALES
+except ModuleNotFoundError as exc:
+    if exc.name != "installer.audio_plan":
+        raise
+    from zerospace_asr.audio_plan import LOCALES
+
 
 LANGUAGE_NAMES = {
     "en_US": "English (United States)", "en_GB": "English (United Kingdom)", "es_ES": "Spanish (Spain)",
@@ -24,9 +31,6 @@ LANGUAGE_NAMES = {
     "fr_BE": "French (Belgium)", "fr_CH": "French (Switzerland)", "de_AT": "German (Austria)",
     "de_CH": "German (Switzerland)", "it_CH": "Italian (Switzerland)",
 }
-LOCALES = ("de_AT de_CH de_DE en_AU en_CA en_GB en_IE en_IN en_NZ en_SG en_US en_ZA "
-           "es_CL es_ES es_MX es_US fr_BE fr_CA fr_CH fr_FR it_CH it_IT ja_JP ko_KR "
-           "pt_BR pt_PT yue_CN zh_CN zh_HK zh_TW").split()
 
 
 SCRIPT = r'''

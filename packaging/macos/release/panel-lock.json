@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "source_sha256": "7d84aade490fa5607d90b45f422976d1a200263db0288346f47cca62ef447301",
+  "artifact": {
+    "name": "zerospace-panel-arm64-06b3cfc413b9bc94.tar.gz",
+    "size": 3552801,
+    "sha256": "06b3cfc413b9bc941c861b41640218932953fdbdfcb21ec2e228ab05ebc821d6"
+  }
+}

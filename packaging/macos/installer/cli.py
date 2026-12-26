@@ -1471,7 +1471,7 @@ def _metadata(manifest: Manifest, manifest_bytes: bytes, source: Path, root: Pat
         asset = manifest.asset(asset_id)
         model_files.append({"path": str(MODEL_PATH / asset.name), "size": asset.size, "sha256": asset.sha256, "mode": "0600"})
     critical = []
-    for relative in ("bin/zerospace", "toolchain/python/bin/python3.13", "toolchain/node/bin/node",
+    for relative in ("app/panel.sha256", "bin/zerospace", "toolchain/python/bin/python3.13", "toolchain/node/bin/node",
                      "toolchain/ffmpeg/bin/ffmpeg", "app/libexec/mail.js", "app/libexec/mail-compose.applescript", "app/libexec/local-notes.js",
                      "app/libexec/zerospace-native-service", "app/libexec/zerospace-service", "app/libexec/zerospace-llama-server",
                      (Path('app') / GATEWAY_EXECUTABLE).as_posix()):
@@ -2453,16 +2453,21 @@ def _install_or_update(source_value: str, root: Path, *, check_only: bool = Fals
                     ensure(root, root, source=source, manifest=manifest, test_mode=test_mode)
                 if native_flow:
                     channel_admin.repair_installed_imessage_defaults(root)
-                if repair_skills:
+                from . import panel
+                missing_panel = panel.receipt_hash(existing) and not panel.verify(root, existing, allow_missing=True)
+                if missing_panel or repair_skills:
                     with tempfile.TemporaryDirectory(prefix=".ZeroSpace.skill-verify.", dir=parent) as temporary:
                         work = Path(temporary)
                         asset = manifest.asset(manifest.raw["application"]["asset"])
                         verified = acquire_asset(asset, source=source, downloads=work / "downloads", test_mode=test_mode)
-                        extract_tar(verified, work / "payload", strip_components=1, max_entries=20_000, max_expanded=512 * 1024 * 1024)
-                        result = skills.repair(work / "payload" / "skills", root, existing)
-                        if routing_integrity_check(root)['status'] != 'pass':
-                            fail('preflight_failed', component='task-routing-installation', phase='repair')
-                        return {"status": result, "release_id": manifest.release_id, "routing": routing_summary(_routing_after_install(root, native_flow))}, 0
+                        extract_tar(verified, work / "app.new", strip_components=1, max_entries=20_000, max_expanded=512 * 1024 * 1024)
+                        if missing_panel:
+                            panel.repair(root, work, existing)
+                        if repair_skills:
+                            result = skills.repair(work / "app.new" / "skills", root, existing)
+                            if routing_integrity_check(root)['status'] != 'pass':
+                                fail('preflight_failed', component='task-routing-installation', phase='repair')
+                            return {"status": result, "release_id": manifest.release_id, "routing": routing_summary(_routing_after_install(root, native_flow))}, 0
                 if routing_integrity_check(root)['status'] != 'pass':
                     fail('preflight_failed', component='task-routing-installation', phase='verify')
                 if native_flow:
@@ -2517,7 +2522,9 @@ def _install_or_update(source_value: str, root: Path, *, check_only: bool = Fals
                                     only=missing, acquired=acquired)
             if wanted:
                 _stage_audio_fallback(manifest, acquired, staged, root)
-            native_pairs = []
+            from . import panel
+            installed = read_metadata(root) if (root / "config/installed-release.json").exists() else None
+            native_pairs = panel.prepare(root, staged, installed)
             native_operation = "product"
             if native_flow:
                 host = {k:raw_receipt[k] for k in ("host_source_sha256", "host_tree_sha256", "host_version")}
@@ -2536,7 +2543,7 @@ def _install_or_update(source_value: str, root: Path, *, check_only: bool = Fals
                 staged / "app.new" / "skills",
                 root,
                 staged / "skills.new",
-                read_metadata(root) if (root / "config/installed-release.json").exists() else None,
+                installed,
                 retired_launcher=staged / "app.new/skills/zerospace-task/scripts/zerospace-task" if first_native else None,
                 retired_metadata=skills.retired_metadata(root, reinstallation[0]) if reinstallation else None,
             )
@@ -2593,6 +2600,7 @@ def _install_or_update(source_value: str, root: Path, *, check_only: bool = Fals
                         fail('preflight_failed', component=check['check'], phase='verify')
                 if native_flow:
                     from .app_host import installed_pair
+                    panel.verify(root, metadata_holder)
                     installed_pair(root, metadata=metadata_holder)
                     return  # Availability/protected-path probes belong to N, never this seed.
                 deadline = time.monotonic() + 60
@@ -3653,6 +3661,9 @@ def uninstall_native(root: Path, manifest, pin: str) -> dict:
             if raw["host_version"] == MINIMAL_HOST_VERSION or not label.endswith(RESIDENT_LABEL)]
         roles = ["APP", "native_receipt"]
         if labels: roles += ["app", "bin", "toolchain", "installed_metadata"]
+        from . import panel
+        if panel.verify(root, predecessor["pair"], allow_missing=True):
+            roles.append("PANEL")
         tx = _transaction_id()
         keep_awake_role = "plist:" + keep_awake_label()
         if labels and _keep_awake_path(test_mode=test_mode).exists():

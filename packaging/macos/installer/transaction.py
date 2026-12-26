@@ -20,7 +20,7 @@ from uuid import UUID, uuid4
 
 from .errors import InstallerError, fail
 from .metadata import matches_component_tree, atomic_write_json, canonical_json, read_metadata, read_metadata_file, sha256_file, tree_digest
-from . import skills
+from . import panel, skills
 
 
 FaultHook = Callable[[str], None]
@@ -48,7 +48,9 @@ def _present(path: Path) -> bool:
 
 def _removal_paths(root: Path, tx: str, role: str) -> tuple[Path, Path, str]:
     from .app_host import native_bundle, job_role, keep_awake_label
-    if role == "APP":
+    if role == "PANEL":
+        destination, kind = panel.destination(root), "directory"
+    elif role == "APP":
         destination, kind = native_bundle(root), "directory"
     elif role in {"app", "bin", "toolchain"}:
         destination, kind = root / role, "directory"
@@ -114,11 +116,14 @@ def _removal_predecessor(root: Path, value: dict) -> None:
 
 def _removal_inventory(root: Path, tx: str, predecessor: dict, rows: list, labels: list) -> None:
     from .app_host import keep_awake_label
-    if (not isinstance(rows, list) or not 2 <= len(rows) <= 12
+    if (not isinstance(rows, list) or not 2 <= len(rows) <= 13
             or rows != sorted(rows, key=lambda row: row["role"])):
         raise ValueError("invalid_removal_inventory")
     roles = [row["role"] for row in rows]
     required = {"APP", "native_receipt"}
+    panel_hash = panel.receipt_hash(predecessor["pair"])
+    if panel_hash and "PANEL" in roles:
+        required.add("PANEL")
     if predecessor["kind"] != "prepared_first": required |= {"app", "bin", "toolchain", "installed_metadata"}
     optional = {"plist:" + label for label in labels} | {"plist:" + keep_awake_label()}
     if len(roles) != len(set(roles)) or set(roles) - optional != required:
@@ -135,6 +140,8 @@ def _removal_inventory(root: Path, tx: str, predecessor: dict, rows: list, label
         expected = None
         if row["role"] in {"app", "bin", "toolchain"}: expected = pair["installed_components"][row["role"]]["sha256"]
         if row["role"] == "APP": expected = prepared["host_tree_sha256"] if prepared is not None else pair["host_tree_sha256"]
+        if row["role"] == "PANEL" and not panel.bound(row["sha256"], panel_hash):
+            raise ValueError("panel_inventory_digest_mismatch")
         if expected is not None and row["sha256"] != expected:
             raise ValueError("removal_inventory_digest_mismatch")
 
@@ -1060,14 +1067,14 @@ class Transaction:
                         self._verify_removal_predecessor()
                         try:
                             require_replaceable_tree_idle(self.root, legacy=predecessor["kind"] == "prepared_over_legacy",
-                                allow_managed=True, extra_roots=[Path(row["destination"]) for row in rows if row["role"] == "APP"])
+                                allow_managed=True, extra_roots=[Path(row["destination"]) for row in rows if row["role"] in {"APP", "PANEL"}])
                         except InstallerError as exc:
                             if exc.code != "UPDATE_BLOCKED_TREE_IN_USE":
                                 raise
                             fail("NATIVE_OWNER_UNCERTAIN", component="process", phase="removal")
                     registrations = retire() if retire is not None else {}
                     require_replaceable_tree_idle(self.root, legacy=predecessor["kind"] == "prepared_over_legacy",
-                        extra_roots=[Path(row["destination"]) for row in rows if row["role"] == "APP"])
+                        extra_roots=[Path(row["destination"]) for row in rows if row["role"] in {"APP", "PANEL"}])
                     self._verify_removal_predecessor()
                     evidence = self.cleanup_evidence(self.root); self._record("STOPPED")
                     for row in rows:
@@ -1182,7 +1189,7 @@ class Transaction:
                     or preparation and {"NATIVE_PREPARED", "ROLLED_BACK"}.issubset(payload["completed_steps"])):
                 raise ValueError()
             # Services, managed skills, keep-awake, gateway, host, receipt, audio and retired Task.
-            max_external_files = len(managed) + len(skills.KNOWN_SPECS) + 6
+            max_external_files = len(managed) + len(skills.KNOWN_SPECS) + 7  # includes the independent Panel
             if not isinstance(payload["external_files"], list) or len(payload["external_files"]) > max_external_files:
                 raise ValueError()
             allowed_plists_directory = Path.home() / "Library/LaunchAgents"
@@ -1194,12 +1201,21 @@ class Transaction:
             allowed_plists.add(allowed_plists_directory / (GATEWAY_LABEL + '.plist'))
             bundle = native_bundle(root)
             for item in payload["external_files"]:
-                if set(item) != {"destination", "backup", "old_present"} or type(item["old_present"]) is not bool:
+                fields = {"destination", "backup", "old_present"}
+                if "panel_sha256" in item:
+                    if (item["destination"] != str(bundle.with_name(panel.NAME))
+                            or not re.fullmatch(r"[0-9a-f]{64}", item["panel_sha256"])
+                            or target and not panel.bound(item["panel_sha256"], panel.receipt_hash(target))):
+                        raise ValueError()
+                    fields.add("panel_sha256")
+                if set(item) != fields or type(item["old_present"]) is not bool:
                     raise ValueError()
                 destination, backup = Path(item["destination"]), Path(item["backup"])
                 if preparation and destination not in {bundle, root / "config/native-app.json"}:
                     raise ValueError()
                 allowed = destination in allowed_plists or destination in {root / "config/native-app.json", root / "config/audio.json"} or skills.is_allowed_destination(destination, root, tx)
+                if destination == bundle.with_name(panel.NAME):
+                    allowed = not preparation
                 if destination == bundle:
                     allowed = payload["operation"] in {"host_product", "native_prepare"}
                 if (not allowed or not destination.is_absolute() or destination != Path(os.path.normpath(destination))
@@ -1560,7 +1576,12 @@ class Transaction:
 
     def _move(self, source: Path, destination: Path, step: str, *, removal_row: dict | None = None) -> None:
         self._record(f"INTENT_{step}")
-        if removal_row is None:
+        if removal_row is None and destination.name == panel.NAME:
+            try:
+                publish_missing(source, destination)
+            except FileExistsError:
+                fail("RESIDUE_CONFLICT", component="panel", phase="transaction")
+        elif removal_row is None:
             os.replace(source, destination)
         else:
             _verify_removed_entry(removal_row, source)
@@ -1640,6 +1661,8 @@ class Transaction:
             _copy_path(model_backup, model)
         elif "OLD_MODEL_MOVED" in steps and self.payload["old_present"].get("model", False):
             fail("restore_failed", component="model", phase="rollback", detail="required backup missing")
+        if self.fault:
+            self.fault("RESTORE_TREES_RESTORED")
         self._restore_external_files(published)
 
     def _original_skill_present(self, destination: Path) -> bool:
@@ -1666,6 +1689,25 @@ class Transaction:
             destination = Path(item["destination"])
             backup = Path(item["backup"])
             moved = f"NEW_PLIST_{index}_MOVED" in steps or f"INTENT_NEW_PLIST_{index}_MOVED" in steps
+            if destination.name == panel.NAME:
+                previous = panel.receipt_hash(self.payload.get("previous_pair")) if item["old_present"] else None
+                if item["old_present"] and not previous:
+                    fail("restore_failed", component="panel", phase="rollback")
+                if _present(destination):
+                    digest = tree_digest(destination)
+                    if previous and panel.bound(digest, previous):
+                        continue
+                    # The restored app may predate the panel. Never use its receipt for the candidate.
+                    candidate = panel.receipt_hash(self.payload.get("target_pair"))
+                    owned = panel.bound(digest, candidate) if candidate else item.get("panel_sha256") == digest
+                    if not moved or not owned:
+                        fail("restore_failed", component="panel", phase="rollback")
+                    _remove(destination)
+                if previous:
+                    if not _present(backup) or not panel.bound(tree_digest(backup), previous):
+                        fail("restore_failed", component="panel", phase="rollback")
+                    publish_missing(backup, destination)
+                continue
             if destination.name in skills.KNOWN_NAMES:
                 if not _present(backup):
                     # The old rename may have taken effect before its confirmation was durable.
@@ -1851,6 +1893,14 @@ class Transaction:
         """The existing intents/moves, shared by legacy and native ordering."""
         for index, (source, destination) in enumerate(external_files):
             retired = None
+            if destination.name == panel.NAME:
+                if destination != panel.destination(self.root) or any(p.is_symlink() for p in (destination, *destination.parents)):
+                    fail("RESIDUE_CONFLICT", component="panel", phase="transaction")
+                previous = self.payload.get("previous_pair")
+                if (_present(destination) != self.payload["external_files"][index]["old_present"]
+                        or _present(destination) and not panel.receipt_hash(previous)):
+                    fail("RESIDUE_CONFLICT", component="panel", phase="transaction")
+                panel.verify(self.root, previous, allow_missing=True)
             if destination.name == 'com.alohapeople.zerospace.model-gateway.plist':
                 from zerospace_models import registration
                 old, _ = registration.read_agent(self.root, Path.home(), destination)
@@ -2121,7 +2171,10 @@ class Transaction:
             }
             for _, destination in external_files
         ]
-        for _, destination in external_files:
+        for row, (source, destination) in zip(self.payload["external_files"], external_files):
+            if destination.name == panel.NAME and source is not None:
+                # Durable even if a fault happens before target_pair is recorded.
+                row["panel_sha256"] = tree_digest(source)
             if destination.name in skills.KNOWN_NAMES:
                 if not skills.is_allowed_destination(destination, self.root, self.transaction_id):
                     fail("path_invalid", component="skill", phase="preflight")

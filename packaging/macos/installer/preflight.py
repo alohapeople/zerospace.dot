@@ -983,6 +983,13 @@ def installed_checks(root: Path, *, deep_hashes: bool = True) -> list[dict[str, 
                 actual = None
             valid = isinstance(expected, str) and expected == actual
             checks.append(_result(f"hash:{name}", "pass" if valid else "fail", "OK" if valid else "installed_metadata_invalid"))
+        from . import panel
+        if panel.receipt_hash(metadata):
+            try:
+                panel.verify(root, metadata)
+                checks.append(_result("hash:panel", "pass", "OK"))
+            except (InstallerError, OSError):
+                checks.append(_result("hash:panel", "fail", "installed_metadata_invalid"))
     integrity = routing_integrity_check(root)
     checks.append(integrity)
     checks.append(routing_operational_check(root) if integrity['status']=='pass' else _result('task-routing','warning','ZT_ROUTING_UNAVAILABLE','not_started'))
