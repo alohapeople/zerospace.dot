@@ -1,17 +1,17 @@
 # Downloads
 
-### R285 for Apple Silicon · preproduction
+### R286 for Apple Silicon · preproduction
 
-Use the [guided installation](../README.md#install) or download the [release archive](https://github.com/alohapeople/zerospace.dot/releases/download/r285/ZeroSpace-R285-macos-arm64.tar.gz). The archive is about 353 MiB. Its SHA-256 digest is:
+Use the [guided installation](../README.md#install) or download the [release archive](https://github.com/alohapeople/zerospace.dot/releases/download/r286/ZeroSpace-R286-macos-arm64.tar.gz). The archive is about 353 MiB. Its SHA-256 digest is:
 
 ```text
-fec787710f0e25807eaad3dfe443647d9ca023cd7b347e450ecac5be50992e38
+fe2e32f4a353b102cef13283ae99e98e3f3eb0251ffdb2db6c61c337a66bb176
 ```
 
-For updates, follow the [public Doctor procedure](../README.md#update). For a first installation only, verify the archive, extract it and run this command from the extracted `R285` directory:
+For updates, follow the [public Doctor procedure](../README.md#update). For a first installation only, verify the archive, extract it and run this command from the extracted `R286` directory:
 
 ```sh
-/bin/sh ./zerospace-bootstrap-1.1.0.sh --source "$PWD" --expected-manifest-sha256 e13645db037fb423e26551498ffb0e8ae4deb61e94ab45876d3bae01a2ee4ff3 --gui
+/bin/sh ./zerospace-bootstrap-1.1.0.sh --source "$PWD" --expected-manifest-sha256 d28ee6c8793e315580c88c81f51790cde199ac70b2f0cb07d9be9ec4d47f243a --gui
 ```
 
 ### Component downloads

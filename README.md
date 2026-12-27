@@ -1,6 +1,6 @@
 # ZeroSpace for macOS
 
-ZeroSpace connects Codex on your Mac to local tools and messaging. R285 is the current installer for Apple Silicon. Its minimum target is macOS 14.
+ZeroSpace connects Codex on your Mac to local tools and messaging. R286 is the current installer for Apple Silicon. Its minimum target is macOS 14.
 
 ## Install
 
@@ -76,6 +76,15 @@ Open `~/Applications/ZeroSpace Panel.app` or run `"$HOME/Library/Application Sup
 - The panel receives live updates from ZeroSpace Data while the window is open. It preserves filters and expanded rows as records change and reconnects after an interruption.
 - If the panel is moved or removed, other ZeroSpace services can still start. Reinstalling the same release can restore a missing panel without replacing an unrelated app at its destination.
 
+### R286 · Panel languages, quotas and Claude
+
+- Choose English, Spanish, French, German, Italian or Portuguese in the Mac panel. Your choice is saved.
+- Home shows the remaining account quota for Codex, Claude and Gemini when a provider reports a current reading. Disabled or missing providers keep an empty card.
+- Claude Intelligence is on by default in Task conversations. It reports the requested effort, the level passed to Claude Code and the latest confirmed effort. Explicit settings still take precedence.
+- Claude receives changed preferences without rewriting the cached prefix, including after the gateway restarts while a tool is pending.
+
+Quota readings may be temporarily unavailable while the account is being checked. Claude account windows do not show a separate Opus allowance.
+
 ### R285 · Local models, Tasks and Memory
 
 - Run local MLX text models on Apple Silicon with MLX-LM. Setup is optional. GGUF and MLX models share one active slot. Check memory estimates before loading and preview which GGUF files would be removed before deleting weights.
@@ -89,7 +98,7 @@ You can give Zero a name and an optional emoji, or restore 🌑 Zero.
 
 If your Dot link predates the cloud relay, pair again. Existing cloud links remain active. Updating the onboarding text does not rewrite an existing Dot automation. Only forward requests the user has authorized. The new automation trusts original requests from ZeroSpace conversations for the specific action requested.
 
-Run the same commands to update an existing installation directly to R285. The launcher submits the verified release to the installed Doctor and prints its receipt. Check progress with:
+Run the same commands to update an existing installation directly to R286. The launcher submits the verified release to the installed Doctor and prints its receipt. Check progress with:
 
 ```sh
 "$HOME/Library/Application Support/ZeroSpace/bin/zerospace" doctor update --json

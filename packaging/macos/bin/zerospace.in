@@ -27,8 +27,13 @@ if [ -e "$R/state/installer/maintenance.json" ]; then
 fi
 case "${1:-}" in
     panel)
-        [ "$#" -eq 1 ] || { echo "Usage: zerospace panel" >&2; exit 2; }
-        exec /usr/bin/open __PANEL_BUNDLE__
+        shift
+        if [ "$#" -ne 0 ]; then
+            [ "$#" -eq 2 ] && [ "$1" = --language ] && [ -n "$2" ] ||
+                { echo "Usage: zerospace panel [--language LOCALE]" >&2; exit 2; }
+            set -- --args --language "$2"
+        fi
+        exec /usr/bin/open __PANEL_BUNDLE__ "$@"
         ;;
     status|check|update|uninstall|dot-link|local-models)
         exec "$R/toolchain/python/bin/python3.13" -B -X pycache_prefix=/dev/null -I -s -E "$R/app/zerospace_installer.pyz" cli --root-internal "$R" "$@"
