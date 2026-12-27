@@ -1,6 +1,6 @@
 # ZeroSpace for macOS
 
-ZeroSpace connects Codex on your Mac to local tools and messaging. R286 is the current installer for Apple Silicon. Its minimum target is macOS 14.
+ZeroSpace connects Codex on your Mac to local tools and messaging. R287 is the current installer for Apple Silicon. Its minimum target is macOS 14.
 
 ## Install
 
@@ -76,6 +76,13 @@ Open `~/Applications/ZeroSpace Panel.app` or run `"$HOME/Library/Application Sup
 - The panel receives live updates from ZeroSpace Data while the window is open. It preserves filters and expanded rows as records change and reconnects after an interruption.
 - If the panel is moved or removed, other ZeroSpace services can still start. Reinstalling the same release can restore a missing panel without replacing an unrelated app at its destination.
 
+### R287 · Managed MLX updates
+
+- MLX now runs the server shipped with ZeroSpace. Compatible MLX dependencies from R285 and R286 stay in place.
+- Long prompts and reasoning can take time before any text appears. The server keeps the connection open and checks for cancellation between batches and tokens. A batch already running may take time to finish.
+- Task gives separate context guidance for conversations and short Jobs. Check the model’s maximum window and available memory before increasing the context.
+- Concurrent model selection and measurement preserve each other’s changes. If you registered an MLX model before this update, register the same folder again before unmounting its volume to refresh the file identity.
+
 ### R286 · Panel languages, quotas and Claude
 
 - Choose English, Spanish, French, German, Italian or Portuguese in the Mac panel. Your choice is saved.
@@ -92,13 +99,11 @@ Quota readings may be temporarily unavailable while the account is being checked
 - Memory preserves source citations across history updates and handles edits and interrupted imports more reliably.
 - Task keeps pending capture and hours records separate so the previous release can still read its files. The installer improves recovery after interrupted updates.
 
-With MLX, cancelling during reasoning may delay the next reply. After reconnecting a volume, check the selected model and its measurement. If simultaneous load or unload operations report a registration change, check model status before retrying.
-
 You can give Zero a name and an optional emoji, or restore 🌑 Zero.
 
 If your Dot link predates the cloud relay, pair again. Existing cloud links remain active. Updating the onboarding text does not rewrite an existing Dot automation. Only forward requests the user has authorized. The new automation trusts original requests from ZeroSpace conversations for the specific action requested.
 
-Run the same commands to update an existing installation directly to R286. The launcher submits the verified release to the installed Doctor and prints its receipt. Check progress with:
+Run the same commands to update an existing installation directly to R287. The launcher submits the verified release to the installed Doctor and prints its receipt. Check progress with:
 
 ```sh
 "$HOME/Library/Application Support/ZeroSpace/bin/zerospace" doctor update --json
