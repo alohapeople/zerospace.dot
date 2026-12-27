@@ -20,8 +20,13 @@ from urllib.parse import urlsplit
 
 LOCK = Path("packaging/macos/release/claude-sdk-lock.json")
 SDK = "claude-agent-sdk"
-ENV_MARKERS = {"python_version": "3.13", "python_full_version": "3.13.15", "sys_platform": "darwin", "platform_machine": "arm64",
-               "platform_system": "Darwin", "os_name": "posix", "implementation_name": "cpython", "platform_python_implementation": "CPython"}
+ENV_MARKERS = {
+    "python_version": "3.13", "python_full_version": "3.13.15", "implementation_version": "3.13.15",
+    "sys_platform": "darwin", "platform_machine": "arm64", "platform_system": "Darwin",
+    "os_name": "posix", "implementation_name": "cpython", "platform_python_implementation": "CPython",
+    # Neither the kernel build nor the host running the builder is a target input.
+    "platform_release": "", "platform_version": "",
+}
 
 
 def canonical_name(value: str) -> str:
@@ -54,20 +59,6 @@ def load(repo: Path) -> dict:
     return data
 
 
-def _marker(marker: str, extras: set[str]) -> bool:
-    """Evaluate a Requires-Dist marker for the product target and the requested extras ('' when none)."""
-    expression = marker
-    for name, value in sorted(ENV_MARKERS.items(), key=lambda item: -len(item[0])):
-        expression = re.sub(rf"\b{re.escape(name)}\b", repr(value), expression)
-    if re.search(r"[^A-Za-z0-9_\s'\"().,<>=!\-]", expression):
-        raise SystemExit(f"unsupported wheel marker: {marker}")
-    options = extras or {""}
-    try:
-        return any(bool(eval(re.sub(r"\bextra\b", repr(extra), expression), {"__builtins__": {}}, {})) for extra in options)
-    except (SyntaxError, TypeError, ValueError):
-        raise SystemExit(f"unsupported wheel marker: {marker}")
-
-
 def metadata(wheel: Path):
     with zipfile.ZipFile(wheel) as archive:
         names = [e for e in archive.namelist() if e.count("/") == 1 and e.endswith(".dist-info/METADATA")]
@@ -76,34 +67,57 @@ def metadata(wheel: Path):
         return email.parser.BytesParser().parsebytes(archive.read(names[0]))
 
 
-_REQUIREMENT = re.compile(r"\s*([A-Za-z0-9_.-]+)\s*(?:\[([^\]]*)\])?")
+def dependency_parents(locked: dict, metadata_by_name: dict, roots: set[str]) -> dict[str, set[str]]:
+    """Validate both release closures with the verified packaging wheel loaded by the builder."""
+    from packaging.requirements import Requirement
+    from packaging.specifiers import SpecifierSet
+    from packaging.version import Version
 
-
-def parents(data: dict, wheels: Path, built: Path) -> dict[str, list[str]]:
-    """Who requires each locked package, following requested extras (mcp -> pyjwt[crypto] -> cryptography). Every requirement must be
-    locked and every locked package must be reachable from the SDK."""
-    files = {canonical_name(r["name"]): wheels / r["filename"] for r in data["packages"]}
-    files[SDK] = built
-    found: dict[str, set[str]] = {name: set() for name in files if name != SDK}
-    pending, seen = [(SDK, frozenset())], set()
+    found = {name: set() for name in locked}
+    pending = [(name, frozenset()) for name in sorted(roots)]
+    seen = set()
     while pending:
         name, extras = pending.pop()
         if (name, extras) in seen:
             continue
         seen.add((name, extras))
-        for requirement in metadata(files[name]).get_all("Requires-Dist", []):
-            text, separator, marker = requirement.partition(";")
-            if separator and not _marker(marker.strip(), set(extras)):
-                continue
-            match = _REQUIREMENT.match(text)
-            if not match:
-                raise SystemExit(f"wheel requirement invalid: {requirement}")
-            dependency = canonical_name(match.group(1))
+        meta = metadata_by_name[name]
+        python = meta.get("Requires-Python")
+        try:
+            if python and not SpecifierSet(python).contains(ENV_MARKERS["python_full_version"]):
+                raise SystemExit(f"incompatible Requires-Python: {name} {python}")
+        except ValueError:
+            raise SystemExit(f"invalid Requires-Python: {name} {python}") from None
+        for text in meta.get_all("Requires-Dist", []):
+            try:
+                requirement = Requirement(text)
+                if requirement.marker and not any(
+                    requirement.marker.evaluate({**ENV_MARKERS, "extra": extra}) for extra in extras or {""}
+                ):
+                    continue
+            except (KeyError, ValueError):
+                raise SystemExit(f"wheel requirement invalid: {name} -> {text}") from None
+            dependency = canonical_name(requirement.name)
             if dependency not in found:
                 raise SystemExit(f"unlocked Python dependency: {name} -> {dependency}")
+            try:
+                version = Version(str(metadata_by_name[dependency]["Version"]))
+            except ValueError:
+                raise SystemExit(f"wheel version invalid: {dependency}") from None
+            if (not requirement.specifier.contains(version, prereleases=True)
+                    or (requirement.url and requirement.url != locked[dependency].get("url"))):
+                raise SystemExit(f"incompatible Python dependency: {name} -> {text} (locked {version})")
             found[dependency].add(name)
-            wanted = frozenset(canonical_name(e) for e in (match.group(2) or "").split(",") if e.strip())
-            pending.append((dependency, wanted))
+            pending.append((dependency, frozenset(requirement.extras)))
+    return found
+
+
+def parents(data: dict, wheels: Path, built: Path) -> dict[str, list[str]]:
+    """Follow requested extras (mcp -> pyjwt[crypto] -> cryptography) from the SDK."""
+    locked = {canonical_name(row["name"]): row for row in data["packages"]}
+    records = {name: metadata(wheels / row["filename"]) for name, row in locked.items()}
+    records[SDK] = metadata(built)
+    found = dependency_parents(locked, records, {SDK})
     unreachable = [name for name, values in found.items() if not values]
     if unreachable:
         raise SystemExit("claude sdk lock has unreachable packages: " + ", ".join(sorted(unreachable)))
@@ -168,10 +182,13 @@ def build_wheel(repo: Path, python: Path, cache: Path, work: Path, data: dict) -
     return wheel
 
 
-def notices(data: dict) -> list[str]:
-    lines = ["", "Claude Agent SDK runtime (required; official MIT sdist built offline without the Claude Code executable):",
-             f"- {data['source']['name']} {data['source']['version']}: {data['source']['license']} (sdist sha256 {data['source']['sha256']})"]
-    lines += [f"- {row['name']} {row['version']}: {row['license']}" for row in data["packages"]]
-    lines += ["", "Claude Agent SDK build tools (used at release build only, not shipped):"]
-    lines += [f"- {row['name']} {row['version']}: {row['license']}" for row in data["build_tools"]]
+def notices(data: dict, shipped: dict[tuple[str, str, str], set[str]]) -> list[str]:
+    lines = ["", "Claude Agent SDK runtime (required, built offline without the Claude Code executable):",
+             f"- {data['source']['name']} {data['source']['version']}: {data['source']['license']} (sdist sha256 {data['source']['sha256']})",
+             "The SDK wheel and its runtime dependencies are listed in the Python inventory.",
+             "", "Claude Agent SDK build tools:"]
+    for row in data["build_tools"]:
+        destinations = shipped.get((canonical_name(row["name"]), row["version"], row["sha256"]))
+        usage = "also shipped at " + ", ".join(sorted(destinations)) if destinations else "build only"
+        lines.append(f"- {row['name']} {row['version']}: {row['license']} ({usage}, sha256 {row['sha256']})")
     return lines

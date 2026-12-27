@@ -15,6 +15,8 @@ import wave
 
 from .pcm import validate_pcm
 
+DEFAULT_AUDIO_TIMEOUT = 240
+
 
 class NativeAudioError(RuntimeError):
     """Closed failure of the helper, with no child process left running."""
@@ -25,7 +27,7 @@ class NativeAudioCleanupError(RuntimeError):
 
 
 class NativeAudio:
-    def __init__(self, executable: Path, sha256: str, locale: str, *, timeout: float = 240):
+    def __init__(self, executable: Path, sha256: str, locale: str, *, timeout: float = DEFAULT_AUDIO_TIMEOUT):
         if not executable.is_absolute() or len(sha256) != 64 or any(c not in "0123456789abcdef" for c in sha256):
             raise ValueError("Invalid native audio identity.")
         if not locale or len(locale) > 128 or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for c in locale):

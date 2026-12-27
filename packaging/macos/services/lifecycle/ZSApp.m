@@ -1747,8 +1747,15 @@ int ZSRunResidentFixture(NSString *root, NSString *bundle, NSString *directory) 
     self.watchTick=now;
     if (self.watcher.running) return;
     NSDictionary *heartbeat=ZSReadObject([self.root stringByAppendingPathComponent:@"state/mail-classification/service-status.json"],65536,NULL);
-    NSNumber *beat=[heartbeat[@"heartbeat_at"] isKindOfClass:NSNumber.class]?heartbeat[@"heartbeat_at"]:nil;
-    BOOL stale=(!beat || now-beat.doubleValue>=ZS_SCHEDULER_STALE_SECONDS || [heartbeat[@"status"] isEqual:@"stopped"]) &&
+    // Only a completed poll advances progress. Older services lack last_success_at.
+    double observed=NSDate.date.timeIntervalSince1970;
+    id stamp=heartbeat[@"heartbeat_at"], progress=heartbeat[@"last_success_at"];
+    if (!progress && [heartbeat[@"status"] isEqual:@"running"]) progress=stamp;
+    BOOL fresh=CheckNumber(stamp) && CheckNumber(progress) && [progress doubleValue]>0
+        && [progress doubleValue]<=[stamp doubleValue] && [stamp doubleValue]<=observed
+        && observed-[progress doubleValue]<ZS_SCHEDULER_STALE_SECONDS;
+    BOOL stale=(!fresh || [heartbeat[@"status"] isEqual:@"stopped"]
+        || [heartbeat[@"status"] isEqual:@"stopping_incomplete"]) &&
         now-self.watchSince>=ZS_SCHEDULER_STALE_SECONDS;
     // An open outage is also checked so that a recovery rearms the notice.
     if (!stale && !Present([self.root stringByAppendingPathComponent:@"state/native-app/scheduler-outage.json"])) return;

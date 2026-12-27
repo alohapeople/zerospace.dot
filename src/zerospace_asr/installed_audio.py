@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 import stat
-from .apple_audio import NativeAudio
+from .apple_audio import DEFAULT_AUDIO_TIMEOUT, NativeAudio
 
 
 def read_object(path: Path) -> dict:
@@ -61,7 +61,7 @@ def whisper_installed(root: Path) -> bool:
     return model_installed(root) and any((root / "app/venv").glob("lib/python*/site-packages/mlx_whisper"))
 
 
-def adapter_from_app(app: Path, locale: str | None = None, *, timeout: float = 240) -> NativeAudio:
+def adapter_from_app(app: Path, locale: str | None = None, *, timeout: float = DEFAULT_AUDIO_TIMEOUT) -> NativeAudio:
     descriptor = read_object(app / "audio-adapter.json")
     if (set(descriptor) != {"schema_version", "sha256"} or descriptor["schema_version"] != 1
             or not isinstance(descriptor["sha256"], str)):
@@ -72,7 +72,7 @@ def adapter_from_app(app: Path, locale: str | None = None, *, timeout: float = 2
     return NativeAudio(executable, descriptor["sha256"], locale or "und", timeout=timeout)
 
 
-def installed_adapter(root: Path, locale: str | None = None, *, timeout: float = 240) -> NativeAudio:
+def installed_adapter(root: Path, locale: str | None = None, *, timeout: float = DEFAULT_AUDIO_TIMEOUT) -> NativeAudio:
     return adapter_from_app(root / "app", locale, timeout=timeout)
 
 

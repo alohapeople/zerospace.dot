@@ -19,7 +19,8 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from .errors import InstallerError, fail
-from .metadata import matches_component_tree, atomic_write_json, canonical_json, read_metadata, read_metadata_file, sha256_file, tree_digest
+from .metadata import (matches_component_tree, atomic_write_json, canonical_json, read_metadata,
+                       read_metadata_file, restore_metadata, sha256_file, tree_digest)
 from . import panel, skills
 
 
@@ -44,6 +45,12 @@ REMOVAL_RECEIPT_FIELDS = REMOVAL_PAYLOAD_FIELDS | {"commit_payload_sha256", "com
 
 def _present(path: Path) -> bool:
     return path.exists() or path.is_symlink()
+
+
+def _transaction_pair(root: Path, metadata: dict | None = None) -> dict:
+    """Keep write and recovery decisions stricter than a live service probe."""
+    from .app_host import _inspect_installed_pair
+    return _inspect_installed_pair(root, metadata, allow_finder_metadata=False)[0]
 
 
 def _removal_paths(root: Path, tx: str, role: str) -> tuple[Path, Path, str]:
@@ -826,6 +833,20 @@ class Transaction:
         except (OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration, lifetime_module().NativeProtocolError):
             fail("UNINSTALL_INCOMPLETE", component="cleanup-inventory", phase="recovery")
 
+    @staticmethod
+    def _cleanup_entries(base: Path, kind: str) -> list[dict]:
+        paths = [base, *base.rglob("*")] if kind == "directory" else [base]
+        entries = []
+        for path in paths:
+            info = path.lstat()
+            entry_kind = "directory" if stat.S_ISDIR(info.st_mode) else "symlink" if stat.S_ISLNK(info.st_mode) else "file"
+            entries.append({"path": path.relative_to(base).as_posix(), "kind": entry_kind,
+                            "mode": stat.S_IMODE(info.st_mode), "device": info.st_dev, "inode": info.st_ino,
+                            "size": info.st_size, "sha256": sha256_file(path) if entry_kind == "file" else None,
+                            "target": os.readlink(path) if entry_kind == "symlink" else None})
+        entries.sort(key=lambda entry: (-len(Path(entry["path"]).parts), os.fsencode(entry["path"])))
+        return entries
+
     def _prepare_cleanup_inventory(self) -> dict:
         if self.payload["cleanup_inventory_sha256"] is not None: return self._read_cleanup_inventory()
         path = self.cleanup_inventory_path()
@@ -833,15 +854,7 @@ class Transaction:
             plans = []
             for row in self.payload["removed_entries"]:
                 base = Path(row["backup"]); _verify_removed_entry(row, base)
-                paths = [base, *base.rglob("*")] if row["kind"] == "directory" else [base]
-                entries = []
-                for entry_path in paths:
-                    info = entry_path.lstat()
-                    kind = "directory" if stat.S_ISDIR(info.st_mode) else "symlink" if stat.S_ISLNK(info.st_mode) else "file"
-                    entries.append({"path":"." if entry_path == base else entry_path.relative_to(base).as_posix(), "kind":kind,
-                        "mode":stat.S_IMODE(info.st_mode), "device":info.st_dev, "inode":info.st_ino, "size":info.st_size,
-                        "sha256":sha256_file(entry_path) if kind == "file" else None, "target":os.readlink(entry_path) if kind == "symlink" else None})
-                entries.sort(key=lambda entry:(-len(Path(entry["path"]).parts) if entry["path"] != "." else 0, os.fsencode(entry["path"])))
+                entries = self._cleanup_entries(base, row["kind"])
                 plan = {"role":row["role"], "entries":entries}; self._validate_cleanup_entries(plan, row); plans.append(plan)
             value = {"schema_version":1, "operation":"native_uninstall", "transaction_id":self.transaction_id,
                 "operation_id":self.payload["operation_id"], "root":str(self.root),
@@ -1200,14 +1213,60 @@ class Transaction:
             from zerospace_models.registration import LABEL as GATEWAY_LABEL
             allowed_plists.add(allowed_plists_directory / (GATEWAY_LABEL + '.plist'))
             bundle = native_bundle(root)
-            for item in payload["external_files"]:
+            for index, item in enumerate(payload["external_files"]):
                 fields = {"destination", "backup", "old_present"}
+                if "skill_backup" in item:
+                    identity = item["skill_backup"]
+                    if (preparation or not item["old_present"] or Path(item["destination"]).name not in skills.KNOWN_NAMES
+                            or set(identity) != {"device", "inode"} or type(identity["device"]) is not int
+                            or type(identity["inode"]) is not int or identity["device"] < 0 or identity["inode"] <= 0):
+                        raise ValueError()
+                    fields.add("skill_backup")
+                    if "skill_restore_sha256" in item:
+                        if (f"INTENT_OLD_PLIST_{index}_MOVED" not in steps_done
+                                or not re.fullmatch(r"[0-9a-f]{64}", item["skill_restore_sha256"])):
+                            raise ValueError()
+                        fields.add("skill_restore_sha256")
+                if "launcher_sha256" in item:
+                    path = Path(item["destination"])
+                    spec = next((s for s in skills.LAUNCHERS if s.name == path.name), None)
+                    if (preparation or not spec or path != skills.destination(spec)
+                            or f"INTENT_NEW_PLIST_{index}_MOVED" not in steps_done
+                            or not re.fullmatch(r"[0-9a-f]{64}", item["launcher_sha256"])):
+                        raise ValueError()
+                    fields.add("launcher_sha256")
+                if "launcher_cleanup" in item:
+                    plan = item["launcher_cleanup"]
+                    if (preparation or Path(item["destination"]).name not in skills.KNOWN_NAMES
+                            or f"INTENT_NEW_PLIST_{index}_MOVED" not in steps_done
+                            or set(plan) != {"sha256", "entries"} or not re.fullmatch(r"[0-9a-f]{64}", plan["sha256"])
+                            or item.get("launcher_sha256", plan["sha256"]) != plan["sha256"]):
+                        raise ValueError()
+                    Transaction._validate_cleanup_entries(plan, {"kind": "directory", "sha256": plan["sha256"]})
+                    fields.add("launcher_cleanup")
                 if "panel_sha256" in item:
                     if (item["destination"] != str(bundle.with_name(panel.NAME))
                             or not re.fullmatch(r"[0-9a-f]{64}", item["panel_sha256"])
                             or target and not panel.bound(item["panel_sha256"], panel.receipt_hash(target))):
                         raise ValueError()
                     fields.add("panel_sha256")
+                    if "panel_cleanup" in item:
+                        if f"INTENT_NEW_PLIST_{index}_MOVED" not in steps_done:
+                            raise ValueError()
+                        Transaction._validate_cleanup_entries(
+                            {"entries": item["panel_cleanup"]}, {"kind": "directory", "sha256": item["panel_sha256"]})
+                        fields.add("panel_cleanup")
+                if "panel_backup" in item:
+                    plan = item["panel_backup"]
+                    if (item["destination"] != str(bundle.with_name(panel.NAME)) or not item["old_present"]
+                            or f"INTENT_OLD_PLIST_{index}_MOVED" not in steps_done
+                            or set(plan) != {"entries", "sha256", "retiring"} or type(plan["retiring"]) is not bool
+                            or not re.fullmatch(r"[0-9a-f]{64}", plan["sha256"])
+                            or not panel.bound(plan["sha256"], panel.receipt_hash(payload["previous_pair"]))
+                            or plan["retiring"] and not {"COMMITTED", "ROLLED_BACK"}.intersection(steps_done)):
+                        raise ValueError()
+                    Transaction._validate_cleanup_entries(plan, {"kind": "directory", "sha256": plan["sha256"]})
+                    fields.add("panel_backup")
                 if set(item) != fields or type(item["old_present"]) is not bool:
                     raise ValueError()
                 destination, backup = Path(item["destination"]), Path(item["backup"])
@@ -1437,6 +1496,11 @@ class Transaction:
             fail("NATIVE_CLEANUP_UNCONFIRMED", component="launchagents", phase="stop")
         if self.payload.get("operation") in {"product", "host_product"}:
             from .app_host import recover_leased_runs, service_records
+            from .update_recovery import load, _unloaded
+            if load(self.root).get("b") == self.transaction_id:
+                # After the common drain, recheck native process ownership
+                # even if A had already observed all labels unloaded.
+                _unloaded(self.root, self.payload["managed_labels"], list_present)
             recover_leased_runs(self.root, service_records(self.root, None), stopped=True)
 
     def _resume_native(self, *, reason, expected, list_running, list_present, stop_label, start_label) -> None:
@@ -1574,9 +1638,17 @@ class Transaction:
     def _backup(self, name: str) -> Path:
         return self.parent / f".{name}.previous.{self.transaction_id}"
 
-    def _move(self, source: Path, destination: Path, step: str, *, removal_row: dict | None = None) -> None:
+    def _move(self, source: Path, destination: Path, step: str, *, removal_row: dict | None = None,
+              skill_backup: dict | None = None) -> None:
         self._record(f"INTENT_{step}")
-        if removal_row is None and destination.name == panel.NAME:
+        if skill_backup is not None:
+            if self._skill_identity(source) != skill_backup:
+                fail("RESIDUE_CONFLICT", component="skill", phase="transaction", detail=f"skill_conflict:{source.name}")
+            try:
+                publish_missing(source, destination)
+            except FileExistsError:
+                fail("RESIDUE_CONFLICT", component="skill", phase="transaction", detail=f"skill_conflict:{source.name}")
+        elif removal_row is None and panel.NAME in (source.name, destination.name):
             try:
                 publish_missing(source, destination)
             except FileExistsError:
@@ -1596,33 +1668,85 @@ class Transaction:
             self.fault(f"EFFECT_{step}")
         self._record(step)
 
+    @staticmethod
+    def _skill_identity(path: Path) -> dict:
+        skills.safe_path(path)
+        info = path.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+            fail("RESIDUE_CONFLICT", component="skill", phase="backup", detail="skill_conflict")
+        return {"device": info.st_dev, "inode": info.st_ino}
+
+    def _skill_backup_present(self, index: int, row: dict, path: Path) -> bool:
+        """A neighbor, even a byte-for-byte match, cannot establish an old move."""
+        if not _present(path):
+            return False
+        steps = self.payload["completed_steps"]
+        identity = row.get("skill_backup")
+        # A recorded inode can prove a rename interrupted before its
+        # confirmation. Older journals must have the confirmation itself.
+        if (row.get("old_present") is not True or f"INTENT_OLD_PLIST_{index}_MOVED" not in steps
+                or path == Path(row["backup"]) and f"CLEANED_PLIST_{index}" in steps
+                or identity is not None and ("ROLLED_BACK" in steps or self._skill_identity(path) != identity)
+                or identity is None and f"OLD_PLIST_{index}_MOVED" not in steps):
+            fail("restore_failed", component="skill", phase="backup", detail=f"skill_conflict:{Path(row['destination']).name}")
+        return True
+
+    def _skill_restored(self, row: dict, target: Path) -> bool:
+        if "skill_restore_sha256" not in row:
+            return False
+        if (not _present(target) or self._skill_identity(target) != row["skill_backup"]
+                or tree_digest(target) != row["skill_restore_sha256"]):
+            fail("restore_failed", component="skill", phase="rollback", detail=f"skill_conflict:{target.name}")
+        return True
+
+    def _restore_skill_backup(self, row: dict, backup: Path, target: Path) -> None:
+        # Return the original directory in one exclusive rename. Journal the
+        # actual bytes, including late edits, before the backup path disappears.
+        if "skill_restore_sha256" not in row:
+            row.setdefault("skill_backup", self._skill_identity(backup))
+            row["skill_restore_sha256"] = tree_digest(backup)
+            atomic_write_json(self.journal, self.payload)
+        self._skill_restored(row, backup)
+        try:
+            publish_missing(backup, target)
+        except FileExistsError:
+            fail("restore_failed", component="skill", phase="rollback", detail=f"skill_conflict:{target.name}")
+        self._skill_restored(row, target)
+
     def _published_skills(self) -> dict[Path, tuple[str, set[str]]]:
         """Check candidate bytes before restoring app/bin; never infer ownership from a name."""
         checked = {}
+        proofs = []
         steps = set(self.payload["completed_steps"])
         retained = None
         for index, row in enumerate(self.payload.get("external_files", [])):
             path, backup = Path(row["destination"]), Path(row["backup"])
-            if path.name not in skills.KNOWN_NAMES or not (
-                    {f"NEW_PLIST_{index}_MOVED", f"INTENT_NEW_PLIST_{index}_MOVED"} & steps):
+            if path.name not in skills.KNOWN_NAMES:
                 continue
-            if row["old_present"] and not _present(backup):
+            has_backup = self._skill_backup_present(index, row, backup)
+            if not has_backup and self._skill_restored(row, path):
+                continue
+            if not {f"NEW_PLIST_{index}_MOVED", f"INTENT_NEW_PLIST_{index}_MOVED"} & steps:
+                continue
+            if row["old_present"] and not has_backup:
                 fail("restore_failed", component="skill", phase="rollback", detail="required backup missing")
-            if not _present(path):
+            retired = path.with_name(f".{path.name}.retiring.{self.transaction_id}")
+            retiring = self.payload.get("operation") and _present(retired)
+            if not retiring and not _present(path):
                 continue
             try:
                 skills.safe_path(path)
-                digest = tree_digest(path)
-                if _present(backup) and tree_digest(backup) == digest:
-                    continue  # Already restored, or there is nothing to replace.
+                if retiring and (_present(path) or "launcher_cleanup" not in row):
+                    raise ValueError()
+                digest = row["launcher_cleanup"]["sha256"] if retiring else tree_digest(path)
+                if not retiring and has_backup and "skill_backup" not in row and tree_digest(backup) == digest:
+                    continue  # Earlier installers left a copy of the old tree.
                 if not checked and self._uses_retained_recovery():
                     from .update_recovery import load, retained as read_retained
                     state = load(self.root)
                     if state.get("b") == self.transaction_id:
                         retained = read_retained(self.root, state)
-                if retained is None:
-                    owned = skills.check_published_launcher(path, self.root)
-                else:
+                if retained is not None:
                     # Compensation B publishes the exact external copies retained by A.
                     folder, record = retained
                     name = f"external-{index}"
@@ -1631,9 +1755,37 @@ class Transaction:
                         raise ValueError()
                     source = folder / name
                     owned = {p.relative_to(source).as_posix() for p in source.rglob("*")}
+                elif self.payload.get("operation") and "launcher_sha256" in row:
+                    # The target of a canonical Task/Data link may already be gone.
+                    # tree_digest covers link text, modes and the entire projection.
+                    spec = next((s for s in skills.LAUNCHERS if s.name == path.name), None)
+                    if not spec or path != skills.destination(spec) or row["launcher_sha256"] != digest:
+                        raise ValueError()
+                    owned = set(spec.files) | skills._expected_directories(spec.files)
+                else:
+                    if retiring:
+                        raise ValueError()
+                    owned = skills.check_published_launcher(path, self.root)
+                if self.payload.get("operation"):
+                    plan = row.get("launcher_cleanup")
+                    if plan is None:
+                        plan = {"sha256": digest, "entries": self._cleanup_entries(path, "directory")}
+                        self._validate_cleanup_entries(plan, {"kind": "directory", "sha256": digest})
+                        proofs.append((row, plan))
+                    if plan["sha256"] != digest or {e["path"] for e in plan["entries"]} != owned | {"."}:
+                        raise ValueError()
+                    self._checked_remaining(retired if retiring else path, plan["entries"], partial=bool(retiring))
                 checked[path] = digest, owned
             except (InstallerError, OSError, KeyError, IndexError, ValueError):
                 fail("restore_failed", component="skill", phase="rollback", detail=f"skill_conflict:{path.name}")
+        if proofs:
+            # Only seal a complete, verified set, before retiring any source tree.
+            for row, plan in proofs:
+                if retained is None:
+                    row["launcher_sha256"] = plan["sha256"]
+                row["launcher_cleanup"] = plan
+            self.validate_native_journal(self.root, self.journal, self.payload)
+            atomic_write_json(self.journal, self.payload)
         return checked
 
     def _restore_files(self) -> None:
@@ -1649,8 +1801,8 @@ class Transaction:
             elif f"OLD_{name.upper()}_MOVED" in steps and self.payload["old_present"].get(name, False):
                 fail("restore_failed", component=name, phase="rollback", detail="required backup missing")
         previous_metadata = self.parent / f".installed-release.previous.{self.transaction_id}"
-        if previous_metadata.exists():
-            shutil.copy2(previous_metadata, self.root / "config/installed-release.json")
+        if _present(previous_metadata):
+            restore_metadata(previous_metadata, self.root / "config/installed-release.json")
         elif not self.payload["old_present"].get("metadata", False):
             (self.root / "config/installed-release.json").unlink(missing_ok=True)
         model = self.root / "models/mlx-community--whisper-large-v3-turbo"
@@ -1683,6 +1835,95 @@ class Transaction:
             return False
         return False
 
+    def _checked_remaining(self, base: Path, entries: list[dict], *, partial: bool) -> list[dict]:
+        """Check the whole surviving inventory before touching a single entry."""
+        self._verify_cleanup_entry(base, entries[-1])
+        present = {".", *(p.relative_to(base).as_posix() for p in base.rglob("*"))}
+        remaining = [entry for entry in entries if entry["path"] in present]
+        if len(remaining) != len(present) or (not partial and len(remaining) != len(entries)):
+            fail("RESIDUE_CONFLICT", component="backup", phase="cleanup")
+        for entry in remaining:
+            self._verify_cleanup_entry(base / entry["path"], entry)
+        return remaining
+
+    def _discard_panel_tree(self, base: Path, entries: list[dict]) -> None:
+        for entry in self._checked_remaining(base, entries, partial=True):
+            path = base / entry["path"]
+            self._verify_cleanup_entry(path, entry)
+            if entry["kind"] == "directory":
+                path.rmdir()
+            else:
+                path.unlink()
+            _fsync_dir(path.parent)
+
+    def _retire_launcher(self, item: dict, destination: Path, owned: set[str]) -> None:
+        """A missing source or a partial retirement never waives a content check."""
+        retired = destination.with_name(f".{destination.name}.retiring.{self.transaction_id}")
+        entries = item["launcher_cleanup"]["entries"]
+        try:
+            if _present(destination):
+                self._checked_remaining(destination, entries, partial=False)
+                publish_missing(destination, retired)
+            skills.safe_path(retired)
+            digest = tree_digest(retired)
+            self._checked_remaining(retired, entries, partial=True)
+            skills.discard_checked_copy(retired, owned, expected=digest)
+            _fsync_dir(retired.parent)
+        except (InstallerError, OSError, ValueError):
+            fail("restore_failed", component="skill", phase="rollback", detail=f"skill_conflict:{destination.name}")
+
+    def _panel_backup_plan(self, path: Path) -> dict:
+        digest = tree_digest(path)
+        if not panel.bound(digest, panel.receipt_hash(self.payload.get("previous_pair"))):
+            fail("RESIDUE_CONFLICT", component="panel", phase="backup")
+        plan = {"sha256": digest, "entries": self._cleanup_entries(path, "directory"), "retiring": False}
+        self._validate_cleanup_entries(plan, {"kind": "directory", "sha256": digest})
+        return plan
+
+    def _check_panel_backup(self, index: int, item: dict, path: Path, *, discard: bool = False) -> None:
+        """An old path is not by itself authority to retain, restore or delete a panel."""
+        if not _present(path):
+            return
+        if (not item["old_present"] or f"INTENT_OLD_PLIST_{index}_MOVED" not in self.payload["completed_steps"]
+                or path.is_symlink() or any(parent.is_symlink() for parent in path.parents)):
+            fail("RESIDUE_CONFLICT", component="panel", phase="backup")
+        try:
+            # Pre-inventory journals can only adopt a complete, receipt-bound predecessor.
+            if "panel_backup" not in item:
+                item["panel_backup"] = self._panel_backup_plan(path)
+            plan = item["panel_backup"]
+            if not plan["retiring"]:
+                self._checked_remaining(path, plan["entries"], partial=False)
+            elif not discard:
+                fail("RESIDUE_CONFLICT", component="panel", phase="backup")
+            if discard:
+                if not plan["retiring"]:
+                    plan["retiring"] = True
+                    atomic_write_json(self.journal, self.payload)
+                self._discard_panel_tree(path, plan["entries"])
+        except (InstallerError, OSError, ValueError):
+            fail("RESIDUE_CONFLICT", component="panel", phase="backup")
+
+    def _retire_panel(self, item: dict, destination: Path, digest: str | None) -> None:
+        """Move the entire candidate out of the way before deleting its verified entries."""
+        retired = destination.with_name(f".{destination.name}.retiring.{self.transaction_id}")
+        if digest is not None:
+            if _present(retired):
+                fail("restore_failed", component="panel", phase="rollback")
+            if "panel_cleanup" not in item:
+                # Bind the original entries to the candidate receipt, including
+                # their identities so recovery never sweeps a replacement.
+                item.setdefault("panel_sha256", digest)
+                item["panel_cleanup"] = self._cleanup_entries(destination, "directory")
+                self._validate_cleanup_entries(
+                    {"entries": item["panel_cleanup"]}, {"kind": "directory", "sha256": item["panel_sha256"]})
+                atomic_write_json(self.journal, self.payload)
+            self._checked_remaining(destination, item["panel_cleanup"], partial=False)
+            publish_missing(destination, retired)
+        if "panel_cleanup" not in item or not _present(retired):
+            return
+        self._discard_panel_tree(retired, item["panel_cleanup"])
+
     def _restore_external_files(self, published: dict[Path, tuple[str, set[str]]] | None = None) -> None:
         steps = set(self.payload["completed_steps"])
         for index, item in reversed(list(enumerate(self.payload.get("external_files", [])))):
@@ -1690,9 +1931,11 @@ class Transaction:
             backup = Path(item["backup"])
             moved = f"NEW_PLIST_{index}_MOVED" in steps or f"INTENT_NEW_PLIST_{index}_MOVED" in steps
             if destination.name == panel.NAME:
+                self._check_panel_backup(index, item, backup)
                 previous = panel.receipt_hash(self.payload.get("previous_pair")) if item["old_present"] else None
                 if item["old_present"] and not previous:
                     fail("restore_failed", component="panel", phase="rollback")
+                digest = None
                 if _present(destination):
                     digest = tree_digest(destination)
                     if previous and panel.bound(digest, previous):
@@ -1702,14 +1945,18 @@ class Transaction:
                     owned = panel.bound(digest, candidate) if candidate else item.get("panel_sha256") == digest
                     if not moved or not owned:
                         fail("restore_failed", component="panel", phase="rollback")
-                    _remove(destination)
+                if previous and (not _present(backup) or not panel.bound(tree_digest(backup), previous)):
+                    fail("restore_failed", component="panel", phase="rollback")
+                self._retire_panel(item, destination, digest)
                 if previous:
-                    if not _present(backup) or not panel.bound(tree_digest(backup), previous):
-                        fail("restore_failed", component="panel", phase="rollback")
+                    self._check_panel_backup(index, item, backup)
                     publish_missing(backup, destination)
                 continue
             if destination.name in skills.KNOWN_NAMES:
-                if not _present(backup):
+                has_backup = self._skill_backup_present(index, item, backup)
+                if not has_backup:
+                    if self._skill_restored(item, destination):
+                        continue
                     # The old rename may have taken effect before its confirmation was durable.
                     if item["old_present"] and (moved or f"OLD_PLIST_{index}_MOVED" in steps or
                             f"INTENT_OLD_PLIST_{index}_MOVED" in steps and not self._original_skill_present(destination)):
@@ -1718,18 +1965,22 @@ class Transaction:
                         continue
                 skills.safe_path(destination)
                 skills.safe_path(backup)
-                if _present(destination):
-                    if _present(backup) and tree_digest(destination) == tree_digest(backup):
+                retiring = self.payload.get("operation") and _present(
+                    destination.with_name(f".{destination.name}.retiring.{self.transaction_id}"))
+                if _present(destination) or retiring:
+                    if not retiring and has_backup and "skill_backup" not in item and tree_digest(destination) == tree_digest(backup):
                         continue
                     if not published or destination not in published:
                         fail("restore_failed", component="skill", phase="rollback", detail=f"skill_conflict:{destination.name}")
                     digest, owned = published[destination]
-                    skills.discard_checked_copy(destination, owned, expected=digest)
-                if _present(backup):
-                    # copytree creates exclusively; never sweep a reappearing destination.
-                    shutil.copytree(backup, destination, symlinks=True)
-                    if tree_digest(destination) != tree_digest(backup):
-                        fail("restore_failed", component="skill", phase="rollback", detail=f"skill_conflict:{destination.name}")
+                    if self.payload.get("operation"):
+                        self._retire_launcher(item, destination, owned)
+                    else:
+                        skills.discard_checked_copy(destination, owned, expected=digest)
+                if self._skill_backup_present(index, item, backup):
+                    self._restore_skill_backup(item, backup, destination)
+                elif has_backup:
+                    fail("restore_failed", component="skill", phase="rollback", detail="required backup missing")
                 continue
             if moved:
                 _remove(destination)
@@ -1748,11 +1999,10 @@ class Transaction:
             if (index is not None and i != index) or target.name not in skills.KNOWN_NAMES:
                 continue
             backup = retained / f"external-{i}" if retained else Path(row["backup"])
-            if not _present(backup):
+            if not self._skill_backup_present(i, row, backup):
                 continue
             if "ROLLED_BACK" in self.payload["completed_steps"]:
-                # Rollback copied the actual directory, including any late edits.
-                # Do not discard the only copy of an intervening change.
+                # Only older installers left a copy after a successful rollback.
                 if tree_digest(backup) != tree_digest(target):
                     fail("restore_failed", component="skill", phase="cleanup", detail="skill_conflict")
                 checked[backup] = {p.relative_to(target).as_posix() for p in target.rglob("*")}
@@ -1795,6 +2045,8 @@ class Transaction:
             checked = self._check_skill_backups(index=index)
             if backup in checked:
                 skills.discard_checked_copy(backup, checked[backup])
+            elif Path(item["destination"]).name == panel.NAME:
+                self._check_panel_backup(index, item, backup, discard=True)
             elif Path(item["destination"]).name not in skills.KNOWN_NAMES:
                 _remove(backup)
             elif _present(backup):
@@ -1893,6 +2145,11 @@ class Transaction:
         """The existing intents/moves, shared by legacy and native ordering."""
         for index, (source, destination) in enumerate(external_files):
             retired = None
+            if destination.name in skills.KNOWN_NAMES:
+                row = self.payload["external_files"][index]
+                if (_present(destination) != row["old_present"] or _present(Path(row["backup"]))
+                        or row["old_present"] and self._skill_identity(destination) != row["skill_backup"]):
+                    fail("RESIDUE_CONFLICT", component="skill", phase="transaction", detail=f"skill_conflict:{destination.name}")
             if destination.name == panel.NAME:
                 if destination != panel.destination(self.root) or any(p.is_symlink() for p in (destination, *destination.parents)):
                     fail("RESIDUE_CONFLICT", component="panel", phase="transaction")
@@ -1914,7 +2171,10 @@ class Transaction:
                 retired = previous[skills.LINKS.metadata_key]
             if _present(destination):
                 backup = Path(self.payload["external_files"][index]["backup"])
-                self._move(destination, backup, f"OLD_PLIST_{index}_MOVED")
+                if destination.name == panel.NAME:
+                    self.payload["external_files"][index]["panel_backup"] = self._panel_backup_plan(destination)
+                self._move(destination, backup, f"OLD_PLIST_{index}_MOVED",
+                           skill_backup=self.payload["external_files"][index].get("skill_backup"))
                 if retired:
                     # If an external edit landed just before rename, roll back its actual bytes.
                     skills.verify_retired_links_copy(backup, retired, self.root)
@@ -1944,7 +2204,6 @@ class Transaction:
 
     def _commit_native(self, staged, metadata, *, list_running, list_present, stop_label, start_label,
                        finalize_app, verify_integrity, verify, external_files, on_prepared) -> None:
-        from .app_host import installed_pair
         if current_lock(self.parent, mode="EX") is None or list_present is None or verify_integrity is None:
             fail("NATIVE_OWNER_UNCERTAIN", component="transaction", phase="prepare")
         metadata_path = self.root / "config/installed-release.json"
@@ -1952,7 +2211,7 @@ class Transaction:
             self.payload["previous_pair"] = None
             self._verify_first_prepared(restored=False)
         else:
-            self.payload["previous_pair"] = installed_pair(self.root)
+            self.payload["previous_pair"] = _transaction_pair(self.root)
         running = set(list_running())
         self.payload["previously_running_labels"] = [l for l in self.payload["managed_labels"] if l in running]
         previous = self.payload["previous_pair"]
@@ -2016,7 +2275,7 @@ class Transaction:
                     if metadata.get("release_id") != self.release_id or metadata.get("manifest_sha256") != self.payload["target_manifest_sha256"]:
                         fail("HOST_PRODUCT_MISMATCH", component="metadata", phase="verify")
                     verify_integrity()
-                    self.payload["target_pair"] = installed_pair(self.root, metadata=metadata)
+                    self.payload["target_pair"] = _transaction_pair(self.root, metadata)
                     if self.payload["target_pair"]["launch_mode"] != "native_wrapper_v1":
                         fail("HOST_PRODUCT_MISMATCH", component="native_app", phase="verify")
                     if (self.payload["operation"] == "product" and previous is not None and previous["launch_mode"] == "native_wrapper_v1"
@@ -2179,6 +2438,8 @@ class Transaction:
                 if not skills.is_allowed_destination(destination, self.root, self.transaction_id):
                     fail("path_invalid", component="skill", phase="preflight")
                 skills.safe_path(destination)
+                if row["old_present"]:
+                    row["skill_backup"] = self._skill_identity(destination)
         self.payload["managed_labels"] = list(managed_labels)
         self.payload["target_running_labels"] = list(target_labels)
         if self.payload.get("operation"):

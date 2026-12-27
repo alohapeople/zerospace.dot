@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import fcntl
+import hashlib
 import json
 import math
 import os
@@ -13,7 +14,8 @@ import stat
 import subprocess
 import time
 
-from .metadata import atomic_write_json
+from .errors import InstallerError
+from .metadata import atomic_write_json, canonical_json
 
 MAX_DOCUMENT = 65536
 PUBLIC_DESCRIPTOR = "https://raw.githubusercontent.com/alohapeople/zerospace.dot/main/downloads/version.json"
@@ -65,6 +67,8 @@ def compare(current, announced):
     if (release is None or release[1] != current["version"] or stable is None or other is None):
         return "CHECK_UNSUPPORTED"
     if current["release_id"] == announced["release_id"]:
+        if "source_commit" in current and current["source_commit"] != announced["source_commit"]:
+            return "CHECK_CONFLICT"
         return "UP_TO_DATE" if current["manifest_sha256"] == announced["manifest_sha256"] else "CHECK_CONFLICT"
     before = (*map(int, stable.groups()), int(release[2]))
     after = (*map(int, other.groups()), int(RELEASE_RE.fullmatch(announced["release_id"])[2]))
@@ -134,6 +138,71 @@ def _deadline(seconds=None, *, error=None):
             signal.setitimer(signal.ITIMER_REAL, max(.001, previous_timer[0] - (time.monotonic() - began)), previous_timer[1])
 
 
+def _package_checksums(assets):
+    """Reproduce the builder's SHA256SUMS, once per physical release file."""
+    inventory = {}
+    for row in assets:
+        if row["source"]["kind"] != "release-relative" or row["id"] == "sha256sums":
+            continue
+        path = Path(row["source"]["path"])
+        if inventory.setdefault(path, row["sha256"]) != row["sha256"]:
+            raise ValueError("inconsistent_asset")
+    raw = "".join(f"{digest}  {path}\n" for path, digest in sorted(inventory.items())).encode()
+    return len(raw), hashlib.sha256(raw).hexdigest()
+
+
+def _public_counterpart(root, current, announced):
+    """Prove the two approved host substitutions account for the entire difference.
+
+    Only the fixed public channel may use this diagnostic. Never use the
+    computed digest as a pin or infer equivalence from a shared release ID.
+    """
+    from . import app_host as host
+
+    if (current["release_id"] != announced["release_id"]
+            or current.get("source_commit") != announced["source_commit"]):
+        return False
+    try:
+        receipt = host.validate_native_receipt(root, full=True)
+        if (receipt["host_tree_sha256"] != host.TRIAL_HOST_TREE
+                or receipt["host_source_sha256"] != host.TRIAL_HOST_SOURCE
+                or receipt["host_version"] != host.MINIMAL_HOST_VERSION
+                or current["source"] != {"transport": "local-directory", "base": receipt["source_directory"]}):
+            return False
+        host.verify_host_product_pair(root, receipt, metadata=current)
+        manifest, raw = host.authenticated_manifest(Path(receipt["source_directory"]), current["manifest_sha256"])
+        if (manifest.release_id != current["release_id"] or manifest.raw["source_commit"] != current["source_commit"]
+                or canonical_json(manifest.raw) != raw):
+            return False
+        installed = {row["id"]: row for row in current["release_assets"]}
+        assets = {row["id"]: row.copy() for row in manifest.raw["assets"]}
+        if any(row["required"] and key not in installed for key, row in assets.items()):
+            return False
+        for key, entry in installed.items():
+            row = assets[key]
+            if (entry["source_kind"] != row["source"]["kind"]
+                    or any(entry[field] != row[field] for field in ("version", "size", "sha256"))):
+                return False
+        sums = assets["sha256sums"]
+        if (sums["size"], sums["sha256"]) != _package_checksums(assets.values()):
+            return False
+        # Sizes are properties of the pinned host archives, independent of the product release.
+        for key, private_hash, private_size, public_hash, public_size in (
+            ("native-host-bundle", host.TRIAL_HOST_ARCHIVE, 239783, host.MINIMAL_HOST_ARCHIVE, 237217),
+            ("native-host-source", host.TRIAL_HOST_SOURCE, 174711, host.MINIMAL_HOST_SOURCE, 174617),
+        ):
+            row = assets[key]
+            if (row["source"] != {"kind": "release-relative", "path": f"zerospace-{key}.tar.gz"}
+                    or (row["sha256"], row["size"]) != (private_hash, private_size)):
+                return False
+            row.update(sha256=public_hash, size=public_size)
+        sums["size"], sums["sha256"] = _package_checksums(assets.values())
+        public = {**manifest.raw, "assets": list(assets.values())}
+        return hashlib.sha256(canonical_json(public)).hexdigest() == announced["manifest_sha256"]
+    except (InstallerError, OSError, ValueError, TypeError, KeyError):
+        return False  # Missing or contradictory evidence preserves CHECK_CONFLICT.
+
+
 def inspect_source(root):
     from .metadata import read_metadata
     try:
@@ -147,6 +216,13 @@ def inspect_source(root):
             raise ValueError("descriptor_limit")
         announced = descriptor(json.loads(raw.decode("utf-8"), object_pairs_hook=_object))
         status = compare({"version": current["zerospace_version"], **current}, announced)
+        if status == "CHECK_CONFLICT" and _public_counterpart(root, current, announced):
+            return {"status": "SAME_RELEASE_DIFFERENT_VARIANT", "release": announced["release_id"],
+                    "message": "same release with different variants (private installation, public channel)",
+                    "source": PUBLIC_DESCRIPTOR, "informational_only": True,
+                    "installed_variant": "private", "announced_variant": "public",
+                    "installed_manifest_sha256": current["manifest_sha256"],
+                    "announced_manifest_sha256": announced["manifest_sha256"]}
         message = {"UP_TO_DATE": "up to date", "UPDATE_AVAILABLE": "update available: " + announced["release_id"],
                    "CURRENT_NEWER": "installed version is newer"}.get(status, status)
         return {"status": status, "message": message, "release": announced["release_id"], "source": PUBLIC_DESCRIPTOR}

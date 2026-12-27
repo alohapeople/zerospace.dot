@@ -72,8 +72,16 @@ def observe(root, wanted, *, clock=time.time):
         heartbeat = _json(root/'state/mail-classification/service-status.json')
         scheduler_live = bool(heartbeat and heartbeat.get('identity') and native.same_process(heartbeat['identity'])
                               and heartbeat.get('status') != 'stopped')
+        # The standalone installer also observes older schedulers without a separate progress time.
+        beat = heartbeat.get('heartbeat_at')
+        success = heartbeat.get('last_success_at', beat if heartbeat.get('status') == 'running' else None)
+        owner = heartbeat.get('identity') or {}
+        started = owner.get('started_sec', 0) + owner.get('started_usec', 0) / 1_000_000
         scheduler_ready = bool(scheduler_live and heartbeat.get('identity') == children.get('automation', {}).get('identity')
-                               and 0 <= now-heartbeat.get('heartbeat_at', 0) < SCHEDULER_STALE_SECONDS)
+                               and heartbeat.get('status') in ('running', 'error')
+                               and type(beat) in (float, int) and type(success) in (float, int)
+                               and started <= success <= beat <= now
+                               and now-success < SCHEDULER_STALE_SECONDS)
         row('scheduler', scheduler_ready if wanted['automation'] else not scheduler_live,
             'scheduler_stale' if wanted['automation'] else 'disabled_service_running', heartbeat.get('identity'), wanted['automation'])
     except (OSError, ValueError, KeyError, TypeError, native.NativeProtocolError):

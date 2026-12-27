@@ -47,9 +47,13 @@ BOOL ZSSameBirth(NSDictionary *first, NSDictionary *second) {
     return YES;
 }
 static NSString *Hex(const unsigned char bytes[CC_SHA256_DIGEST_LENGTH]) {
-    NSMutableString *result = [NSMutableString stringWithCapacity:64];
-    for (NSUInteger i=0;i<CC_SHA256_DIGEST_LENGTH;i++) [result appendFormat:@"%02x",bytes[i]];
-    return result;
+    static const char digits[]="0123456789abcdef";
+    char result[2*CC_SHA256_DIGEST_LENGTH];
+    for (NSUInteger i=0;i<CC_SHA256_DIGEST_LENGTH;i++) {
+        result[2*i]=digits[bytes[i]>>4];
+        result[2*i+1]=digits[bytes[i]&15];
+    }
+    return [[NSString alloc] initWithBytes:result length:sizeof result encoding:NSASCIIStringEncoding];
 }
 NSString *ZSDataDigest(NSData *data) {
     unsigned char digest[CC_SHA256_DIGEST_LENGTH]; CC_SHA256(data.bytes,(CC_LONG)data.length,digest); return Hex(digest);
@@ -83,32 +87,33 @@ static NSComparisonResult ByteOrder(NSString *a,NSString *b) {
 NSString *ZSTreeDigest(NSString *path, NSError **error) {
     return ZSTreeDigestWithLimit(path,4096,error);
 }
-static BOOL HashEntry(CC_SHA256_CTX *ctx, NSString *path, NSString *entry, NSError **error) {
+static NSData *EntryLine(NSString *path, NSString *entry, NSError **error) {
     NSString *full=[entry isEqual:@"."]?path:[path stringByAppendingPathComponent:entry];
-    struct stat s; if (lstat(full.fileSystemRepresentation,&s)) { ZSSetError(error,@"NATIVE_TREE_CHANGED"); return NO; }
+    struct stat s; if (lstat(full.fileSystemRepresentation,&s)) { ZSSetError(error,@"NATIVE_TREE_CHANGED"); return nil; }
     NSMutableData *line=[NSMutableData data];
     NSArray<NSString *> *fields;
     if (S_ISDIR(s.st_mode)) fields=@[@"D",entry,[NSString stringWithFormat:@"0%03o",s.st_mode&07777]];
     else if (S_ISREG(s.st_mode)) {
-        NSString *hash=ZSFileDigest(full,error); if (!hash) return NO;
+        NSString *hash=ZSFileDigest(full,error); if (!hash) return nil;
         fields=@[@"F",entry,[NSString stringWithFormat:@"0%03o",s.st_mode&07777],
                  [NSString stringWithFormat:@"%lld",(long long)s.st_size],hash];
     } else if (S_ISLNK(s.st_mode)) {
         NSString *target=[[NSFileManager defaultManager] destinationOfSymbolicLinkAtPath:full error:error];
-        if (!target) return NO;
+        if (!target) return nil;
         fields=@[@"L",entry,target];
-    } else { ZSSetError(error,@"NATIVE_TREE_SPECIAL_FILE"); return NO; }
+    } else { ZSSetError(error,@"NATIVE_TREE_SPECIAL_FILE"); return nil; }
     for (NSUInteger i=0;i<fields.count;i++) {
         if (i) [line appendBytes:"\0" length:1];
         [line appendData:[fields[i] dataUsingEncoding:NSUTF8StringEncoding]];
     }
-    [line appendBytes:"\n" length:1]; CC_SHA256_Update(ctx,line.bytes,(CC_LONG)line.length);
-    return YES;
+    [line appendBytes:"\n" length:1];
+    return line;
 }
 static BOOL RuntimeCache(NSString *path, NSString *entry, NSString *component) {
     NSString *prefix=[component isEqual:@"app"]?@"venv/lib/python3.13/site-packages/":
                      [component isEqual:@"toolchain"]?@"python/lib/python3.13/":nil;
     if (!prefix || ![entry hasPrefix:prefix]) return NO;
+    if (![entry hasSuffix:@"__pycache__"] && ![entry hasSuffix:@".pyc"]) return NO;
     NSString *full=[path stringByAppendingPathComponent:entry];
     struct stat item;
     if (lstat(full.fileSystemRepresentation,&item)) return NO;
@@ -148,11 +153,28 @@ static NSString *TreeDigest(NSString *path, NSUInteger limit, NSString *componen
     [entries sortUsingComparator:^NSComparisonResult(NSString *a,NSString *b){return ByteOrder(a,b);}];
     [entries insertObject:@"." atIndex:0];
     CC_SHA256_CTX ctx; CC_SHA256_Init(&ctx);
-    for (NSString *entry in entries) {
-        NSError *failure=nil;
-        BOOL ok;
-        @autoreleasepool { ok=HashEntry(&ctx,path,entry,&failure); }
-        if (!ok) { if (error) *error=failure; return nil; }
+    // Read a bounded batch concurrently. Only the caller updates the digest
+    // and reports the first error, both in the installer's exact byte order.
+    enum { batchSize=64 };
+    for (NSUInteger start=0; start<entries.count; start+=batchSize) {
+        NSUInteger count=MIN(batchSize,entries.count-start);
+        NSData *lines[batchSize]={nil};
+        NSError *failures[batchSize]={nil};
+        NSData *__strong *output=lines;
+        NSError *__strong *errors=failures;
+        void (^readEntry)(size_t)=^(size_t i) {
+            @autoreleasepool {
+                NSError *failure=nil;
+                output[i]=EntryLine(path,entries[start+i],&failure);
+                errors[i]=failure;
+            }
+        };
+        if (count==batchSize) dispatch_apply(count,DISPATCH_APPLY_AUTO,readEntry);
+        else for (NSUInteger i=0;i<count;i++) readEntry(i);
+        for (NSUInteger i=0;i<count;i++) {
+            if (!lines[i]) { if (error) *error=failures[i]; return nil; }
+            CC_SHA256_Update(&ctx,lines[i].bytes,(CC_LONG)lines[i].length);
+        }
     }
     unsigned char digest[CC_SHA256_DIGEST_LENGTH]; CC_SHA256_Final(digest,&ctx); return Hex(digest);
 }

@@ -1489,6 +1489,12 @@ PERMIT_FIELDS = {"schema_version", "operation_id", "owner_identity", "reason", "
 
 def installed_pair(root: Path, *, metadata: dict | None = None) -> dict:
     """A transaction snapshot always verifies bytes, including in a borrower."""
+    pair, _ = _inspect_installed_pair(root, metadata, allow_finder_metadata=True)
+    return pair
+
+
+def _inspect_installed_pair(root: Path, metadata: dict | None, *, allow_finder_metadata: bool) -> tuple[dict, str | None]:
+    """Keep the live panel observation out of the durable pair schema."""
     from .metadata import matches_component_tree, read_metadata, sha256_file
     from .errors import fail
     metadata = read_metadata(root) if metadata is None else metadata
@@ -1510,12 +1516,12 @@ def installed_pair(root: Path, *, metadata: dict | None = None) -> dict:
         except (OSError, KeyError, TypeError, ValueError):
             fail("HOST_PRODUCT_MISMATCH", component="product", phase="pair")
     from . import panel
-    panel.verify(root, metadata, allow_missing=True)
+    panel_state = panel.inspect(root, metadata, allow_missing=True, allow_finder_metadata=allow_finder_metadata)
     return {"launch_mode":"native_wrapper_v1" if native else "legacy",
             "release_id":metadata["release_id"], "manifest_sha256":metadata["manifest_sha256"],
             "transaction_id":metadata["transaction_id"], "installed_components":metadata["installed_components"],
             "host_source_sha256":receipt["host_source_sha256"] if receipt else None,
-            "host_tree_sha256":receipt["host_tree_sha256"] if receipt else None}
+            "host_tree_sha256":receipt["host_tree_sha256"] if receipt else None}, panel_state
 
 
 def require_replaceable_tree_idle(root: Path, *, legacy: bool, extra_roots=(),
@@ -1875,6 +1881,7 @@ def inspect_local(root: Path, *, source: Path | None = None, expected_manifest_s
             metadata_path = root / "config/installed-release.json"
             receipt = lifetime_module()._private_json(receipt_path) if receipt_path.exists() or receipt_path.is_symlink() else None
             metadata = None
+            panel_state = None
             if metadata_path.exists() or metadata_path.is_symlink():
                 try:
                     lifetime_module()._private_json(metadata_path)  # Bound and check ownership before the canonical parser.
@@ -1883,7 +1890,7 @@ def inspect_local(root: Path, *, source: Path | None = None, expected_manifest_s
                 metadata = read_metadata(root)
                 if receipt and receipt.get("status") == "prepared":
                     validate_prepared_receipt(root)
-                pair = installed_pair(root, metadata=metadata)
+                pair, panel_state = _inspect_installed_pair(root, metadata, allow_finder_metadata=True)
                 data["state"] = "prepared_over_legacy" if receipt and receipt.get("status") == "prepared" and pair["launch_mode"] == "legacy" else "installed"
                 data["release_id"] = pair["release_id"]
             elif receipt:
@@ -1901,7 +1908,9 @@ def inspect_local(root: Path, *, source: Path | None = None, expected_manifest_s
                 data["state"] = "not_installed"
             data["status"] = data["state"]
             data["checks"].append({"check": "installed-pair", "status": "pass", "code": "OK", "detail": "local_integrity_only"})
-            from .preflight import channel_state, task_v1_checks, skill_integrity_checks
+            from .preflight import channel_state, task_v1_checks, skill_integrity_checks, panel_integrity_check
+            if panel_state:
+                data["checks"].append(panel_integrity_check(panel_state))
             skill_checks = skill_integrity_checks(root, metadata) if metadata else []
             data["checks"].extend(skill_checks)
             if metadata and (metadata.get("skill") or (root / "config/task-v1.toml").exists()):
@@ -1917,6 +1926,8 @@ def inspect_local(root: Path, *, source: Path | None = None, expected_manifest_s
                     data["checks"].append({"check": "channels-config", "status": "fail", "code": exc.code, "detail": ""})
             failures = [item["code"] for item in data["checks"] if item["status"] == "fail"]
             data["warnings"].extend(item["code"] for item in data["checks"] if item["status"] in {"warn", "warning"} and item["code"] not in data["warnings"])
+            if panel_state == "missing":
+                data["status"] = "PANEL_REPAIR_REQUIRED"
             if check:
                 if source is None and receipt:
                     source = Path(receipt["source_directory"])
@@ -1933,7 +1944,10 @@ def inspect_local(root: Path, *, source: Path | None = None, expected_manifest_s
                 if metadata and metadata["release_id"] == manifest.release_id:
                     if metadata["manifest_sha256"] != expected_manifest_sha256:
                         fail("manifest_invalid", component="release_id", phase="inspection")
-                    data["status"] = "SKILL_REPAIR_REQUIRED" if any(c["status"] == "fail" for c in skill_checks) else "UP_TO_DATE"
+                    if any(c["status"] == "fail" for c in skill_checks):
+                        data["status"] = "SKILL_REPAIR_REQUIRED"
+                    elif panel_state != "missing":
+                        data["status"] = "UP_TO_DATE"
                 else:
                     if ((metadata and not newer_release(manifest.release_id, metadata["release_id"]))
                             or manifest.raw["compatibility"]["migration"] == "required-unsupported"):
@@ -1963,7 +1977,8 @@ def inspect_local(root: Path, *, source: Path | None = None, expected_manifest_s
 
 def verify_installed_pair(root: Path, expected: dict) -> dict:
     from .errors import fail
-    if not isinstance(expected, dict) or set(expected) != PAIR_FIELDS or installed_pair(root) != expected:
+    if (not isinstance(expected, dict) or set(expected) != PAIR_FIELDS
+            or _inspect_installed_pair(root, None, allow_finder_metadata=False)[0] != expected):
         fail("HOST_PRODUCT_MISMATCH", component="transaction", phase="pair")
     return expected
 

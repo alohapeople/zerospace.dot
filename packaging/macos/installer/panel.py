@@ -33,19 +33,27 @@ def bound(digest, expected):
     return hashlib.sha256((digest + "\n").encode()).hexdigest() == expected
 
 
-def verify(root, metadata, *, allow_missing=False):
-    """Absence is repairable. A symlink or an unrecognized tree is never absence."""
+def inspect(root, metadata, *, allow_missing=False, allow_finder_metadata=False):
+    """Keep repairable absence and extra Finder files distinct from an exact match."""
     expected = receipt_hash(metadata)
     if not expected:
-        return False
+        return None  # Releases without a managed panel.
     target = destination(root)
     if any(p.is_symlink() for p in (target, *target.parents)):
         fail("RESIDUE_CONFLICT", component="panel", phase="verify")
     if allow_missing and not target.exists():
-        return False
-    if not bound(tree_digest(target), expected):
-        fail("HOST_PRODUCT_MISMATCH", component="panel", phase="verify")
-    return True
+        return "missing"
+    if bound(tree_digest(target), expected):
+        return "verified"
+    # Only for non-destructive checks. Never filter a staging or removal digest.
+    if allow_finder_metadata and bound(tree_digest(target, runtime_component="panel"), expected):
+        return "finder_metadata"
+    fail("HOST_PRODUCT_MISMATCH", component="panel", phase="verify")
+
+
+def verify(root, metadata, *, allow_missing=False, allow_finder_metadata=False):
+    state = inspect(root, metadata, allow_missing=allow_missing, allow_finder_metadata=allow_finder_metadata)
+    return state in {"verified", "finder_metadata"}
 
 
 def repair(root, staged, metadata):

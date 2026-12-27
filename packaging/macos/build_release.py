@@ -95,6 +95,78 @@ def node_architecture(entry: dict[str, object]) -> str:
     return "any"
 
 
+def npm_packages(lock: dict) -> list[dict]:
+    """Keep distinct lock paths, including nested copies of the same version."""
+    rows = []
+    for path, entry in sorted(lock["packages"].items()):
+        if not path:  # root project
+            continue
+        if (not all(isinstance(entry.get(k), str) and entry[k].strip()
+                    for k in ("resolved", "integrity", "license", "version"))
+                or not re.fullmatch(r"sha512-[A-Za-z0-9+/]{86}==", entry["integrity"])):
+            raise SystemExit(f"LICENSE_INVENTORY_INCOMPLETE: {path}")
+        rows.append({
+            "lock_path": path, "name": entry.get("name") or path.rsplit("node_modules/", 1)[-1],
+            "version": entry["version"], "resolved": entry["resolved"], "integrity": entry["integrity"],
+            "license": entry["license"], "filename": Path(urlsplit(entry["resolved"]).path).name,
+            "architecture": node_architecture(entry), "optional": bool(entry.get("optional", False)),
+        })
+    return rows
+
+
+def whatsapp_packages(lock: dict, cache: Path) -> list[dict]:
+    rows = npm_packages(lock)
+    for row in rows:
+        tarball = cache / row["filename"]
+        if not tarball.is_file() or tarball.is_symlink():
+            raise SystemExit(f"npm tarball missing: {tarball.name}")
+        digest = hashlib.sha512(tarball.read_bytes()).digest()
+        if row["integrity"] != "sha512-" + base64.b64encode(digest).decode("ascii"):
+            raise SystemExit(f"npm integrity mismatch: {tarball.name}")
+        row.update(size=tarball.stat().st_size, sha256=sha256(tarball))
+    return rows
+
+
+def npm_notices(whatsapp: list[dict], gateway_lock: dict, bundled: dict[str, Path]) -> list[str]:
+    """Only WhatsApp gets installer download assets. Gateway modules ship in the app."""
+    lines = ["", "WhatsApp npm packages:"]
+    for row in whatsapp:
+        lines.append(f"- {row['name']} {row['version']}: {row['license']} "
+                     f"(vendor-direct, app/whatsapp_baileys/{row['lock_path']}, {row['integrity']})")
+    root = gateway_lock["packages"][""]
+    lines.extend(["", "Model gateway npm packages:",
+                  f"- {root['name']} {root['version']}: {root['license']} (app/model-gateway/THIRD_PARTY_NOTICES.md)"])
+    # Only module roots count, not e.g. a package's dist/esm/package.json.
+    actual = {name.removeprefix("model-gateway/").removesuffix("/package.json"): source
+              for name, source in bundled.items()
+              if re.fullmatch(r"model-gateway/(?:node_modules/(?:@[^/]+/)?[^/]+/)+package\.json", name)}
+    for row in npm_packages(gateway_lock):
+        path = row["lock_path"]
+        source = actual.pop(path, None)
+        if source is None and (row["optional"] or gateway_lock["packages"][path].get("dev")):
+            location = f"not bundled, {path}"
+        else:
+            try:
+                meta = json.loads(source.read_bytes()) if source else {}
+            except (OSError, ValueError):
+                raise SystemExit(f"LICENSE_INVENTORY_INCOMPLETE: model-gateway/{path}") from None
+            if not isinstance(meta, dict) or (meta.get("name"), meta.get("version")) != (row["name"], row["version"]):
+                raise SystemExit(f"LICENSE_INVENTORY_MISMATCH: model-gateway/{path}")
+            location = f"bundled, app/model-gateway/{path}"
+        lines.append(f"- {row['name']} {row['version']}: {row['license']} ({location}, {row['integrity']})")
+    if actual:
+        raise SystemExit(f"LICENSE_INVENTORY_INCOMPLETE: model-gateway/{min(actual)}")
+    return lines
+
+
+def _audit_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    # A later zero must never overwrite an earlier advisory or its enclosing object.
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate npm audit key")
+    return fields
+
+
 def validate_node_closure(node_archive: Path, plugin_source: Path, rows: list[dict[str, object]], cache: Path, work: Path) -> dict[str, object]:
     unpack = work / "node-unpack"
     unpack.mkdir()
@@ -138,19 +210,25 @@ def validate_node_closure(node_archive: Path, plugin_source: Path, rows: list[di
     subprocess.run([str(node), "--input-type=module", "-e", "await import('@whiskeysockets/baileys');await import('sharp');await import('ws')"], cwd=plugin, env=private_env, timeout=120, check=True)
     audit = subprocess.run([str(npm), "audit", "--audit-level=low", "--omit=dev", "--json"], cwd=plugin, env=private_env, capture_output=True, text=True, timeout=300, check=False)
     try:
-        audit_value = json.loads(audit.stdout)
-        vulnerabilities = audit_value["metadata"]["vulnerabilities"]
-        total = sum(int(vulnerabilities.get(level, 0)) for level in ("info", "low", "moderate", "high", "critical"))
-    except (KeyError, TypeError, ValueError, json.JSONDecodeError):
-        raise SystemExit("npm audit output invalid")
-    if audit.returncode != 0 or total != 0 or int(vulnerabilities.get("total", total)) != 0:
+        audit_value = json.loads(audit.stdout, object_pairs_hook=_audit_object)
+        counts = audit_value["metadata"]["vulnerabilities"]
+        levels = ("info", "low", "moderate", "high", "critical")
+        if (not isinstance(counts, dict) or set(counts) != {*levels, "total"}
+                or any(type(value) is not int or value < 0 for value in counts.values())
+                or counts["total"] != sum(counts[level] for level in levels)):
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        raise SystemExit("npm audit output invalid") from None
+    if counts["total"] or audit_value.get("vulnerabilities"):
         raise SystemExit("npm audit found vulnerabilities")
+    if audit.returncode != 0 or audit_value.get("error"):
+        raise SystemExit("npm audit failed")
     return {
         "schema_version": 1,
         "package_lock_sha256": "59ad61b8c76b9c1c38453ca0fc7d54a88efa7428f1c33a041ee4cdc36e90ce49",
         "npm_version": "11.19.0",
         "audit_level": "low",
-        "vulnerabilities": {level: 0 for level in ("info", "low", "moderate", "high", "critical", "total")},
+        "vulnerabilities": counts,
     }
 
 
@@ -158,21 +236,21 @@ def canonical_package_name(value: str) -> str:
     return re.sub(r"[-_.]+", "-", value).lower()
 
 
-def marker_applies(marker: str) -> bool:
-    values = {
-        "python_version": "3.13", "python_full_version": "3.13.15", "sys_platform": "darwin",
-        "platform_machine": "arm64", "platform_system": "Darwin", "os_name": "posix",
-        "implementation_name": "cpython", "platform_python_implementation": "CPython", "extra": "",
-    }
-    expression = marker
-    for name, value in sorted(values.items(), key=lambda item: -len(item[0])):
-        expression = re.sub(rf"\b{re.escape(name)}\b", repr(value), expression)
-    if re.search(r"[^A-Za-z0-9_\s'\"().,<>=!\-]", expression):
-        raise SystemExit(f"unsupported wheel marker: {marker}")
+def use_locked_packaging(lock_data: dict, wheels: Path) -> None:
+    """Bootstrap the parser from the release wheel, even under isolated Python (-I)."""
+    row = next((item for item in lock_data["packages"] if item["name"] == "packaging"), None)
+    if not row or row["filename"] != f"packaging-{row['version']}-py3-none-any.whl":
+        raise SystemExit("packaging wheel missing from runtime lock")
+    wheel = wheels / row["filename"]
+    verify(wheel, row["size"], row["sha256"])
+    sys.path.insert(0, str(wheel))
     try:
-        return bool(eval(expression, {"__builtins__": {}}, {}))
-    except (SyntaxError, TypeError, ValueError):
-        raise SystemExit(f"unsupported wheel marker: {marker}")
+        import packaging
+        if (not packaging.__file__ or not Path(packaging.__file__).is_relative_to(wheel)
+                or packaging.__version__ != row["version"]):
+            raise SystemExit("packaging origin or version does not match the runtime lock")
+    finally:
+        sys.path.pop(0)
 
 
 def wheel_metadata(wheel: Path):
@@ -192,7 +270,7 @@ def validate_python_wheel_closure(lock_data: dict[str, object], wheels: Path) ->
     if names != sorted(names) or len(names) != len(set(names)):
         raise SystemExit("python lock order or names invalid")
     locked = {canonical_package_name(str(row["name"])): row for row in packages}
-    parents: dict[str, set[str]] = {name: set() for name in locked}
+    records = {}
     for name, row in locked.items():
         if urlsplit(str(row["url"])).hostname != "files.pythonhosted.org":
             raise SystemExit(f"python wheel URL invalid: {name}")
@@ -201,20 +279,15 @@ def validate_python_wheel_closure(lock_data: dict[str, object], wheels: Path) ->
         metadata = wheel_metadata(wheel)
         if canonical_package_name(str(metadata["Name"])) != name or str(metadata["Version"]) != row["version"]:
             raise SystemExit(f"wheel identity invalid: {wheel.name}")
-        for requirement in metadata.get_all("Requires-Dist", []):
-            requirement_text, separator, marker = requirement.partition(";")
-            if separator and not marker_applies(marker.strip()):
-                continue
-            match = re.match(r"\s*([A-Za-z0-9_.-]+)", requirement_text)
-            if not match:
-                raise SystemExit(f"wheel requirement invalid: {requirement}")
-            dependency = canonical_package_name(match.group(1))
-            if dependency not in locked:
-                raise SystemExit(f"unlocked Python dependency: {name} -> {dependency}")
-            parents[dependency].add(name)
-    parents["mlx"].add("direct")
-    parents["mlx-whisper"].add("direct")
-    parents["pyyaml"].add("direct")
+        records[name] = metadata
+    roots = {"mlx", "mlx-whisper", "pyyaml"}
+    if not roots <= locked.keys():
+        raise SystemExit("python lock missing direct dependency")
+    from claude_sdk_release import dependency_parents
+    # Check every locked runtime wheel, including optional Whisper components.
+    parents = dependency_parents(locked, records, set(locked))
+    for name in roots:
+        parents[name].add("direct")
     for name, row in locked.items():
         if row.get("parents") != sorted(parents[name]):
             raise SystemExit(f"python dependency parents mismatch: {name}")
@@ -418,12 +491,20 @@ def prepare_model_gateway(repo: Path, work: Path, *, node: Path | None = None, n
     npm = node.parent / "npm"
     home = work / "model-gateway-home"
     home.mkdir(exist_ok=True, mode=0o700)
-    env = {"HOME": str(home), "PATH": f"{node.parent}:/usr/bin:/bin", "npm_config_cache": str(npm_cache or work / "model-gateway-npm-cache"),
-           "npm_config_update_notifier": "false"}
+    if npm_cache is None:
+        # Standalone inventory checks use the prepared Task cache, never the user's
+        # npm state. Release builds always pass their own cache explicitly.
+        npm_cache = work / "model-gateway-npm-cache"
+        devkit = node.parent.parent.parent
+        prepared = devkit / "cache/npm/_cacache"
+        if devkit.name == ".zerospace-dev" and prepared.is_dir() and not npm_cache.exists():
+            shutil.copytree(prepared, npm_cache / "_cacache")
+    env = {"HOME": str(home), "PATH": f"{node.parent}:/usr/bin:/bin", "npm_config_cache": str(npm_cache),
+           "npm_config_offline": "true", "npm_config_update_notifier": "false"}
     version = subprocess.run([str(node), "--version"], capture_output=True, text=True, check=True)
     if version.stdout.strip() != "v24.21.0":
         raise SystemExit("The model gateway requires the pinned Node toolchain.")
-    subprocess.run([str(npm), "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=target, env=env, check=True, timeout=300,
+    subprocess.run([str(npm), "ci", "--offline", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=target, env=env, check=True, timeout=300,
                    stdout=subprocess.DEVNULL)
     subprocess.run([str(node), "--input-type=module", "-e", "await import('ws');await import('@modelcontextprotocol/sdk/client/index.js')"],
                    cwd=target, env=env, check=True, timeout=30)
@@ -465,7 +546,7 @@ def make_app_tar(repo: Path, wheel: Path, output: Path, epoch: int, *, audio_ada
                  native_service: Path | None = None, lifecycle_service: Path | None = None,
                  development_assets=(), model_gateway_dependencies: Path | None = None,
                  gateway_bundle: Path | None = None, engine: Path | None = None,
-                 panel_files: dict[str, bytes] | None = None) -> None:
+                 panel_files: dict[str, bytes] | None = None) -> dict[str, Path]:
     members: list[tuple[str, Path]] = [(f"payload/{wheel.name}", wheel)]
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from installer.skills import BROWSER, SPECS, WORKSPACE_LAUNCHERS, WORKSPACE_SKILLS, inventory
@@ -576,9 +657,19 @@ def make_app_tar(repo: Path, wheel: Path, output: Path, epoch: int, *, audio_ada
                     info.mtime = epoch
                     with source.open("rb") as handle:
                         archive.addfile(info, handle)
+    # Derive notices from the same member selection and exclusions as the payload.
+    return {name.removeprefix("payload/"): source for name, source in members
+            if name.startswith("payload/task-devkit/") or name.endswith("/package.json")}
 
 
 def asset(asset_id: str, path: Path, version: str, destination: str, compression: str, architecture: str, spdx: str, *, source_kind: str = "release-relative", url: str | None = None, redistribution: str = "allowed", executable: bool = False, allowed_hosts: list[str] | None = None, required: bool = True) -> dict[str, object]:
+    if compression == "wheel" or destination == "staging/npm/":
+        from packaging.licenses import InvalidLicenseExpression, canonicalize_license_expression
+        # The runtime lock also carries prose for NumPy and SciPy. Keep it in notices only.
+        try:
+            spdx = canonicalize_license_expression(spdx.removesuffix(" AND bundled licenses"))
+        except InvalidLicenseExpression:
+            raise SystemExit(f"LICENSE_INVENTORY_INCOMPLETE: {path.name}") from None
     source = {"kind": "release-relative", "path": path.name} if source_kind == "release-relative" else {"kind": "vendor-https", "url": url, "allowed_redirect_hosts": allowed_hosts or []}
     return {
         "id": asset_id, "name": path.name, "version": version, "source": source,
@@ -589,12 +680,51 @@ def asset(asset_id: str, path: Path, version: str, destination: str, compression
     }
 
 
-def _claude_sdk_module(repo: Path):
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("zerospace_claude_sdk_release", repo / "packaging/macos/claude_sdk_release.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def python_notices(assets: list[dict], runtime: dict, sdk: dict, devkit: list[dict], bundled: dict[str, Path]) -> list[str]:
+    """Consolidate identical wheels without merging different builds or losing a destination."""
+    from packaging.utils import parse_wheel_filename
+    import claude_sdk_release
+
+    shipped: dict[tuple[str, str, str], set[str]] = {}
+    licenses = {}
+
+    def record(filename, digest, license_text, destination):
+        name, version, _, _ = parse_wheel_filename(filename)
+        key = (name, str(version), digest)
+        shipped.setdefault(key, set()).add(destination)
+        licenses.setdefault(key, license_text)
+
+    labels = {row["filename"]: row["license"] for row in runtime["packages"]}
+    for item in assets:
+        if item["compression"] == "wheel":
+            record(item["name"], item["sha256"], labels.get(item["name"], item["license"]["spdx"]),
+                   item["source"]["path"])
+
+    sources = ["", "Task development tools (upstream notices included in each distribution):"]
+    locked = {row["filename"]: row for row in devkit}
+    for name, source in sorted(bundled.items()):
+        if not name.startswith("task-devkit/"):
+            continue
+        row = locked.pop(source.name, None)
+        if not row:
+            raise SystemExit(f"LICENSE_INVENTORY_INCOMPLETE: {name}")
+        if source.suffix == ".whl":
+            meta = wheel_metadata(source)
+            license_text = meta.get("License-Expression") or meta.get("License")
+            if not license_text:
+                raise SystemExit(f"LICENSE_INVENTORY_INCOMPLETE: {name}")
+            record(source.name, row["sha256"], license_text, f"app/{name}")
+        sources.append(f"- {source.name}: {row['url']} (app/{name}, sha256 {row['sha256']})")
+    if locked:
+        raise SystemExit(f"LICENSE_INVENTORY_MISMATCH: {min(locked)}")
+
+    lines = ["", "Python wheels (release files and application payload):"]
+    for key, destinations in sorted(shipped.items()):
+        name, version, digest = key
+        lines.append(f"- {name} {version}: {licenses[key]} ({', '.join(sorted(destinations))}, sha256 {digest})")
+    lines.extend(claude_sdk_release.notices(sdk, shipped))
+    lines.extend(sources)
+    return lines
 
 
 def reuse_audio_adapter(repo: Path, source: Path, pin: str, output: Path) -> None:
@@ -763,10 +893,10 @@ def build(args: argparse.Namespace) -> None:
         subprocess.run(["/bin/sh", str(repo / "packaging/macos/services/build.sh"), str(native_service)], check=True)
         subprocess.run(["/bin/sh", str(repo / "packaging/macos/services/lifecycle/build.sh"), str(lifecycle_service)], check=True)
         subprocess.run(['/bin/sh', str(repo / 'packaging/macos/services/gateway/build.sh'), str(gateway_bundle)], check=True)
-        make_app_tar(repo, project_wheel, app_tar, args.source_date_epoch, audio_adapter=audio_adapter, native_service=native_service,
-                     lifecycle_service=lifecycle_service, development_assets=task_development_assets(repo, cache),
-                     model_gateway_dependencies=gateway_dependencies, gateway_bundle=gateway_bundle, engine=local_engine,
-                     panel_files=panel_files)
+        bundled = make_app_tar(repo, project_wheel, app_tar, args.source_date_epoch,
+                               audio_adapter=audio_adapter, native_service=native_service, lifecycle_service=lifecycle_service,
+                               development_assets=task_development_assets(repo, cache), model_gateway_dependencies=gateway_dependencies,
+                               gateway_bundle=gateway_bundle, engine=local_engine, panel_files=panel_files)
         installer = output / "zerospace-installer-1.1.0.pyz"
         make_zipapp(repo, installer)
         bootstrap = output / "zerospace-bootstrap-1.1.0.sh"
@@ -787,31 +917,9 @@ def build(args: argparse.Namespace) -> None:
         copy_verified(cache / PYTHON_NAME, output / PYTHON_NAME, PYTHON_SIZE, PYTHON_SHA)
         copy_verified(cache / NODE_NAME, output / NODE_NAME, NODE_SIZE, NODE_SHA)
         inventory = output / "node-package-assets-v1.json"
-        npm_rows: list[dict[str, object]] = []
-        package_lock_data = json.loads(package_lock.read_text(encoding="utf-8"))
-        for package_path, entry in sorted(package_lock_data["packages"].items()):
-            resolved = entry.get("resolved")
-            if not resolved:
-                continue
-            integrity = entry.get("integrity")
-            license_name = entry.get("license")
-            if not isinstance(integrity, str) or not integrity.startswith("sha512-") or not isinstance(license_name, str) or not license_name:
-                raise SystemExit(f"LICENSE_INVENTORY_INCOMPLETE: {package_path}")
-            filename = Path(urlsplit(resolved).path).name
-            tarball = cache / "npm" / filename
-            if not tarball.is_file() or tarball.is_symlink():
-                raise SystemExit(f"npm tarball missing: {filename}")
-            expected_sri = base64.b64decode(integrity.removeprefix("sha512-"))
-            actual_sri = hashlib.sha512(tarball.read_bytes()).digest()
-            if expected_sri != actual_sri:
-                raise SystemExit(f"npm integrity mismatch: {filename}")
-            package_name = package_path.rsplit("node_modules/", 1)[-1]
-            npm_rows.append({
-                "lock_path": package_path, "name": package_name, "version": entry["version"], "resolved": resolved,
-                "integrity": integrity, "size": tarball.stat().st_size, "sha256": sha256(tarball),
-                "license": license_name, "filename": filename, "architecture": node_architecture(entry),
-                "optional": bool(entry.get("optional", False)),
-            })
+        npm_rows = whatsapp_packages(json.loads(package_lock.read_bytes()), cache / "npm")
+        gateway_lock = json.loads((repo / "packaging/model-gateway/package-lock.json").read_bytes())
+        node_notices = npm_notices(npm_rows, gateway_lock, bundled)
         inventory.write_bytes(canonical({"schema_version": 1, "package_lock_sha256": "59ad61b8c76b9c1c38453ca0fc7d54a88efa7428f1c33a041ee4cdc36e90ce49", "npm_version": "11.19.0", "packages": npm_rows}))
         audit.write_bytes(canonical(validate_node_closure(output / NODE_NAME, repo / "plugins/whatsapp_baileys", npm_rows, cache, work)))
         notices = output / f"THIRD_PARTY_NOTICES-{args.zerospace_version}.txt"
@@ -822,8 +930,9 @@ def build(args: argparse.Namespace) -> None:
         lock_data = json.loads(lock.read_text(encoding="utf-8"))
         for package in lock_data["packages"]:
             copy_verified(cache / package["filename"], wheels_out / package["filename"], package["size"], package["sha256"])
+        use_locked_packaging(lock_data, wheels_out)
         validate_python_wheel_closure(lock_data, wheels_out)
-        claude_sdk = _claude_sdk_module(repo)
+        import claude_sdk_release as claude_sdk
         sdk_lock_data = claude_sdk.load(repo)
         sdk_wheel = claude_sdk.build_wheel(repo, python, cache, work, sdk_lock_data)
         sdk_lock = output / "claude-sdk-lock-v1.json"
@@ -833,29 +942,6 @@ def build(args: argparse.Namespace) -> None:
         shutil.copyfile(sdk_wheel, wheels_out / sdk_wheel.name)
         claude_sdk.check_built(wheels_out / sdk_wheel.name, sdk_lock_data)
         claude_sdk.validate_closure(sdk_lock_data, wheels_out, wheels_out / sdk_wheel.name)
-        notice_lines = [
-            "ZeroSpace third-party notices", "",
-            "Python 3.13.15 standalone distribution: MPL-2.0 plus bundled CPython/component notices retained in the archive.",
-            "Node.js 24.21.0 (including npm 11.19.0): MIT plus bundled dependency notices retained in the archive.",
-            "", "Python runtime wheels:",
-        ]
-        notice_lines.extend(f"- {package['name']} {package['version']}: {package['license']}" for package in lock_data["packages"])
-        notice_lines.extend(claude_sdk.notices(sdk_lock_data))
-        notice_lines.extend(["", "Task development tools (upstream notices included in each distribution):"])
-        for item in json.loads((repo / "packaging/macos/release/task-development-lock.json").read_text()):
-            notice_lines.append(f"- {item['filename']}: {item['url']}")
-        notice_lines.extend(["", "Node runtime packages:"])
-        notice_lines.extend(f"- {row['name']} {row['version']}: {row['license']} (vendor-direct)" for row in npm_rows)
-        engine_lock = json.loads((repo / "packaging/macos/release/llama-engine-lock.json").read_text())
-        notice_lines.append(f"llama.cpp b{engine_lock['build_number']} ({engine_lock['commit']}): MIT, with "
-                            + ", ".join(f"{p['title']} ({p['license']})" for p in engine_lock["patches"])
-                            + ". License texts are in app/libexec/llama-server-LICENSES.txt.")
-        notice_lines.append("ZeroSpace Panel: Rust dependency licenses and sources in "
-                            "ZeroSpace Panel.app/Contents/Resources/LICENSES.txt and Rust.html.")
-        notice_lines.append("EmbeddingGemma 2 text INT8: Apache-2.0. Private runtime licenses are included in the model bundle.")
-        notice_lines.extend(["", "FFmpeg n8.1.2-1: GPL-3.0-or-later (vendor-direct)", "Whisper model: NOASSERTION (vendor-direct)", ""])
-        notices.write_text("\n".join(notice_lines), encoding="utf-8")
-
         assets: list[dict[str, object]] = []
         assets.append(asset("bootstrap", bootstrap, "1.1.0", "staging/bootstrap", "none", "any", "first-party", redistribution="first-party", executable=True))
         assets.append(asset("installer", installer, "1.1.0", "app/zerospace_installer.pyz", "zipapp", "any", "first-party", redistribution="first-party"))
@@ -891,6 +977,23 @@ def build(args: argparse.Namespace) -> None:
                          "arm64" if "arm64" in package["platform_tag"] else "any", package["license"])
             item["source"]["path"] = f"wheels/{wheel.name}"
             assets.append(item)            # required: the internal channel reads Claude only through the official SDK
+        notice_lines = [
+            "ZeroSpace third-party notices", "",
+            "Python 3.13.15 standalone distribution: MPL-2.0 plus bundled CPython/component notices retained in the archive.",
+            "Node.js 24.21.0 (including npm 11.19.0): MIT plus bundled dependency notices retained in the archive.",
+        ]
+        devkit = json.loads((repo / "packaging/macos/release/task-development-lock.json").read_bytes())
+        notice_lines.extend(python_notices(assets, lock_data, sdk_lock_data, devkit, bundled))
+        notice_lines.extend(node_notices)
+        engine_lock = json.loads((repo / "packaging/macos/release/llama-engine-lock.json").read_text())
+        notice_lines.append(f"llama.cpp b{engine_lock['build_number']} ({engine_lock['commit']}): MIT, with "
+                            + ", ".join(f"{p['title']} ({p['license']})" for p in engine_lock["patches"])
+                            + ". License texts are in app/libexec/llama-server-LICENSES.txt.")
+        notice_lines.append("ZeroSpace Panel: Rust dependency licenses and sources in "
+                            "ZeroSpace Panel.app/Contents/Resources/LICENSES.txt and Rust.html.")
+        notice_lines.append("EmbeddingGemma 2 text INT8: Apache-2.0. Private runtime licenses are included in the model bundle.")
+        notice_lines.extend(["", "FFmpeg n8.1.2-1: GPL-3.0-or-later (vendor-direct)", "Whisper model: NOASSERTION (vendor-direct)", ""])
+        notices.write_text("\n".join(notice_lines), encoding="utf-8")
         for index, row in enumerate(npm_rows):
             tarball = cache / "npm" / str(row["filename"])
             npm_asset = asset(

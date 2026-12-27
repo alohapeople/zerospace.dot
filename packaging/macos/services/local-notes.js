@@ -56,9 +56,11 @@ function execute(q) {
         note=app.Note({body:fields.body});folder.notes.push(note);
     } else if (q.operation === 'update') {
         // Replacing HTML could lose embedded files. Never silently destroy them.
-        if (note.attachments().length && fields.body !== undefined) return fail('note_has_attachments');
-        if (q.expected_body !== undefined && (note.body() !== q.expected_body || String(note.modificationDate()) !== q.expected_modified)) return fail('note_changed');
-        if (fields.body !== undefined) note.body=fields.body;
+        if (fields.body === undefined) return fail('body_required');
+        if (note.attachments().length) return fail('note_has_attachments');
+        if (typeof q.expected_body !== 'string' || typeof q.expected_modified !== 'string') return fail('note_precondition_required');
+        if (note.body() !== q.expected_body || String(note.modificationDate()) !== q.expected_modified) return fail('note_changed');
+        note.body=fields.body;
     } else return fail('unsupported_operation');
     return {ok:true,item:row(note,true)};
 }

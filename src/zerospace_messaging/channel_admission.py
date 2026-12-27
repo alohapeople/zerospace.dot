@@ -250,17 +250,27 @@ def _direct_send(root, channel, arguments, cancelled):
                 return {"status": "rejected", "error_code": "channel_unavailable"}
             queue = (IMessageOutboundQueue if channel == "imessage" else WhatsAppOutboundEventStore)(
                 Path(selected.runtime_root))
+            identity = {}
             result = explicit_channel_request(config=config, config_path=path, channel=channel, operation="send",
-                resident_queue=queue, publication_cancelled=cancelled,
+                resident_queue=queue, resident_identity=identity, publication_cancelled=cancelled,
                 receipt_deadline=time.monotonic() + CHANNEL_CONTROL_TIMEOUT, **arguments)
     except BlockingIOError:
         return {"status": "rejected", "error_code": "NATIVE_BUSY"}
     except (OSError, ValueError):
         return {"status": "rejected", "error_code": "channel_unconfigured"}
-    return _transport_outcome(root, channel, arguments, result, cancelled, queue=queue)
+    return _transport_outcome(root, channel, arguments, result, cancelled, queue=queue,
+                              payload_hash=identity.get("payload_hash"))
 
 
-def _transport_outcome(root, channel, arguments, result, cancelled, *, queue=None):
+def _valid_receipt_update(previous, current):
+    """A later queue snapshot cannot replace or withdraw an accepted part."""
+    for old, part in zip(previous["parts"], current["parts"], strict=True):
+        if old["status"] == "SENT" and (part["status"] != "SENT" or part["native_id"] != old["native_id"]):
+            return False
+    return True
+
+
+def _transport_outcome(root, channel, arguments, result, cancelled, *, queue=None, payload_hash=None):
     """Observe the existing consumer's receipt; neither send nor hold the install lock."""
     from .channel_send import installed_channel_request
 
@@ -291,13 +301,15 @@ def _transport_outcome(root, channel, arguments, result, cancelled, *, queue=Non
                     continue
                 stamp = marker
                 row = _raw_receipt(queue, channel, result["queue_id"])
-                if not row:
+                if not row or row.get("payload_hash") != payload_hash:
                     break
-                if row.get("status") in {"PENDING", "SENDING"} and not row.get("last_error"):
-                    continue
+                # A pending or sending batch can already have acknowledged parts.
+                # Validate each replacement before keeping it for a timeout.
                 item = item_type.from_dict(row)
                 current = _result((item, validate_explicit_item(item, channel)), channel, "delivery")
                 if any(current[k] != result[k] for k in ("request_id", "source_thread_id", "recipient", "target")):
+                    break
+                if not _valid_receipt_update(observed, current):
                     break
             except (OSError, ValueError, TypeError, KeyError):
                 break

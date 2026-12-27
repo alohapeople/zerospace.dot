@@ -865,6 +865,18 @@ def skill_integrity_checks(root: Path, metadata: dict) -> list[dict[str, str]]:
     return checks
 
 
+def panel_integrity_check(state: str) -> dict[str, str]:
+    if state == "missing":
+        return _result("hash:panel", "warn", "PANEL_REPAIR_REQUIRED",
+                       "Panel is missing. Reinstall the same verified release to restore it.")
+    if state == "finder_metadata":
+        return _result("hash:panel", "warn", "PANEL_FINDER_METADATA",
+                       "Panel matches its receipt apart from additional .DS_Store files.")
+    if state == "verified":
+        return _result("hash:panel", "pass", "OK")
+    return _result("hash:panel", "fail", "installed_metadata_invalid")
+
+
 def installed_checks(root: Path, *, deep_hashes: bool = True) -> list[dict[str, str]]:
     checks: list[dict[str, str]] = []
     test_mode = os.environ.get("ZEROSPACE_INSTALL_TEST_MODE") == "1"
@@ -986,8 +998,7 @@ def installed_checks(root: Path, *, deep_hashes: bool = True) -> list[dict[str, 
         from . import panel
         if panel.receipt_hash(metadata):
             try:
-                panel.verify(root, metadata)
-                checks.append(_result("hash:panel", "pass", "OK"))
+                checks.append(panel_integrity_check(panel.inspect(root, metadata, allow_finder_metadata=True)))
             except (InstallerError, OSError):
                 checks.append(_result("hash:panel", "fail", "installed_metadata_invalid"))
     integrity = routing_integrity_check(root)

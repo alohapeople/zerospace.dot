@@ -79,7 +79,7 @@ def packaged(app: Path) -> bool:
 
 
 def jobs(root: Path, owner_pid: int, *, present=False, failed_label: str | None = None) -> dict[str, int]:
-    from .app_host import lifetime_module, service_records, valid_identity
+    from .app_host import lifetime_module
     from .errors import fail
     native = lifetime_module()
     path = root / "state/services/status.json"
@@ -87,6 +87,17 @@ def jobs(root: Path, owner_pid: int, *, present=False, failed_label: str | None 
         return {}                         # startup has not published ownership yet
     try:
         state = native._private_json(path)
+    except (OSError, KeyError, TypeError, ValueError, native.NativeProtocolError):
+        fail("NATIVE_OWNER_UNCERTAIN", component="services", phase="inspect")
+    return _validated_jobs(root, owner_pid, state, present=present, failed_label=failed_label) or {}
+
+
+def _validated_jobs(root, owner_pid, state, *, present=False, failed_label=None):
+    """None means no live supervisor. An Automation-only supervisor has an empty channel map."""
+    from .app_host import lifetime_module, service_records, valid_identity
+    from .errors import fail
+    native = lifetime_module()
+    try:
         parents = [r for r in service_records(root, "mail") if r["run_id"] == state["run_id"]]
         # Recovery archives the original, never rewrites it as clean. A stopped
         # snapshot may remain until the next supervisor publishes its own state.
@@ -101,7 +112,7 @@ def jobs(root: Path, owner_pid: int, *, present=False, failed_label: str | None 
                     and certificate['run_id'] == parent['run_id'] == state['run_id']
                     and certificate['original_record_sha256'] == hashlib.sha256(saved.read_bytes()).hexdigest()
                     and stopped(root, parent)):
-                return {}
+                return None
         if len(parents) != 1 or state["version"] != 1 or parents[0]["child_identity"] != state["identity"]:
             raise ValueError()
         parent = parents[0]
@@ -109,11 +120,11 @@ def jobs(root: Path, owner_pid: int, *, present=False, failed_label: str | None 
         if not isinstance(rows, dict) or not rows.keys() <= {*SERVICE_LABELS, "automation"}:
             raise ValueError()
         if parent["phase"] == "clean" and all(row["cleanup_confirmed"] for row in rows.values()):
-            return {}                    # a previous, completely closed instance
+            return None                  # a previous, completely closed instance
         if owner_pid <= 0:
             if any(not row["cleanup_confirmed"] for row in rows.values()):
                 raise ValueError()
-            return {}
+            return None
         if (parent["phase"] != "running" or state["identity"]["pid"] != owner_pid
                 or not native.same_process(state["identity"])):
             raise ValueError()
@@ -169,18 +180,28 @@ def ready(root: Path, owner_pid: int | None = None) -> bool:
     """All enabled processes attached; channel availability is checked separately."""
     import tomllib
     from .app_host import lifetime_module
+    from .errors import InstallerError
+    native = lifetime_module()
+    path = root / "state/services/status.json"
     try:
-        state = lifetime_module()._private_json(root / "state/services/status.json")
+        state = native._private_json(path)
         if owner_pid is None:
             owner_pid = state["identity"]["pid"]
-        jobs(root, owner_pid)             # identity and ownership checks first
+        try:
+            if _validated_jobs(root, owner_pid, state) is None:
+                return False
+        except InstallerError:
+            if native._private_json(path) != state:
+                return False  # The caller polls within its existing startup deadline.
+            raise
         channels = tomllib.loads((root / "config/messaging.toml").read_text()).get("channels", {})
         wanted = {"automation"}
         if channels.get("imessage", {}).get("enabled"):
             wanted.add("imessage")
         if channels.get("whatsapp", {}).get("enabled"):
             wanted.update(("whatsapp_node", "whatsapp_bridge"))
-        return (state["identity"]["pid"] == owner_pid and not state["error"]
-                and all(state["services"].get(name, {}).get("state") == "running" for name in wanted))
-    except (OSError, ValueError, KeyError, TypeError, lifetime_module().NativeProtocolError):
+        return (not state["error"]
+                and all(state["services"].get(name, {}).get("state") == "running" for name in wanted)
+                and native._private_json(path) == state)
+    except (OSError, ValueError, KeyError, TypeError, native.NativeProtocolError):
         return False

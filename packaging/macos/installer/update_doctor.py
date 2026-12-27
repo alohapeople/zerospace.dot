@@ -1,5 +1,6 @@
 """Recovery commands for the existing updater, independent of native CLI dispatch."""
 from __future__ import annotations
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,7 +12,7 @@ from contextlib import nullcontext
 import time
 
 from .errors import InstallerError, fail
-from .metadata import atomic_write_json, read_metadata, sha256_file
+from .metadata import atomic_write_json, canonical_json, read_metadata, sha256_file
 from . import update_recovery as recovery
 
 INCIDENT_REASONS = frozenset({"STATE_UNWRITABLE", "RUN_RECORD_UNREADABLE", "NATIVE_OWNER_UNCERTAIN",
@@ -20,6 +21,7 @@ INCIDENT_REASONS = frozenset({"STATE_UNWRITABLE", "RUN_RECORD_UNREADABLE", "NATI
                               "service_retrying"})
 WORKER_SELECTIONS = {'automation': {'automation'}, 'imessage': {'imessage'},
                      'whatsapp': {'whatsapp_bridge', 'whatsapp_node'}}
+SERVICE_HISTORY_SIZE = 16
 
 
 def services(root):
@@ -43,6 +45,27 @@ def _previous_attempt(record, attempt, transaction_id):
     summary = {key: record[key] for key in ('release', 'phase', 'result', 'outcome', 'reason', 'obligation')
                if key in record}
     return {**summary, 'attempt': attempt, 'transaction_id': transaction_id}
+
+
+def _early_preflight_failure(report):
+    return (report.get('result') == 'failed' and report.get('code') == 'preflight_failed'
+            and report.get('phase') in ('admission', 'prepare', 'preflight', 'stage')
+            and report.get('reason') == 'pending_transaction' and not report.get('recovery'))
+
+
+def _restore_rejection_digest(state, report):
+    """Bind B to the separate, terminal rejection known when B closed."""
+    attempt = _attempt(report, 'transaction_id')
+    transaction = _update_id(report.get('transaction_id'))
+    restored = _update_id(state.get('b'))
+    if (attempt and transaction and restored and attempt != _attempt(state, 'a')
+            and transaction not in (state.get('a'), restored)
+            and report.get('result') == 'failed' and not report.get('recovery')
+            and (report.get('outcome') == 'rejected' or _early_preflight_failure(report))):
+        # A writer can replace a diagnostic under the same IDs. Match its
+        # contents, excluding the two fields computed at read time by last_update.
+        recorded = {key: value for key, value in report.items() if key not in {'last_log_phase', 'next_action'}}
+        return hashlib.sha256(canonical_json([restored, recorded])).hexdigest()
 
 
 def _abandoned(preparation):
@@ -104,13 +127,22 @@ def status(root):
     # A new admission may update request/waiting in a closed recovery snapshot.
     # These nested IDs do not reassign its transaction, outcome or checks.
     first_setup = state.get('first_setup') is not None and state.get('obligation') == 'finalize'
-    current = held or (durable if first_setup else None) or reported or (durable if report.get('result') == 'no_history' else None)
+    # A later rejection must still win, even if a service operation just saved
+    # the recovery state again. Only the report witnessed by B is historical.
+    restored = (not maintenance and not journals and durable is not None
+                and state.get('result') == 'restored' and state.get('phase') == 'closed'
+                and state.get('obligation') == 'none' and state.get('restore_rejection_sha256') is not None
+                and state['restore_rejection_sha256'] == _restore_rejection_digest(state, report))
+    prefer_state = first_setup or restored
+    current = (held or (durable if prefer_state else None) or reported
+               or (durable if report.get('result') == 'no_history' else None))
     same_state = current is not None and current == durable
-    use_report = current == reported or (not maintenance and not first_setup)
+    use_report = current == reported or (not maintenance and not prefer_state)
     result = dict(report) if use_report else {}
     if same_state:
         result.update({key: value for key, value in state.items()
-                       if key not in {'request', 'waiting', 'retirement'} and (key != 'result' or value is not None)})
+                       if key not in {'request', 'waiting', 'retirement', 'restore_rejection_sha256'}
+                       and (key != 'result' or value is not None)})
     elif result:
         # Older writers copy recovery diagnostics into last-update even before
         # this attempt has opened a transaction. Keep the report's own error.
@@ -125,6 +157,12 @@ def status(root):
 
     if reported and not use_report:
         result['previous_attempt'] = _previous_attempt(report, reported, report.get('transaction_id'))
+        if restored:
+            result.update(attempt=durable, transaction_id=state['b'])
+            previous = result['previous_attempt']
+            previous['obligation'] = 'none'
+            if _early_preflight_failure(report):
+                previous.update(outcome='rejected', reason='preflight_failed')
     elif durable and not same_state:
         result['previous_attempt'] = _previous_attempt(state, durable, state.get('b') or state.get('a'))
 
@@ -155,9 +193,7 @@ def status(root):
         else:
             result.update(attempt=held, phase=phase, result='in_progress', outcome=None,
                           reason='maintenance_pending', next_action=command+' status --json')
-    elif (result.get('result') == 'failed' and report.get('code') == 'preflight_failed'
-          and report.get('phase') in ('admission', 'prepare', 'preflight', 'stage')
-          and report.get('reason') == 'pending_transaction' and not report.get('recovery')
+    elif (result.get('result') == 'failed' and _early_preflight_failure(report)
           and not own_journal and not (same_state and obligation != 'none')):
         result.update(obligation='none', outcome='rejected', reason='preflight_failed',
                       next_action=command+' collect --json')
@@ -296,9 +332,12 @@ def _external(root, args):
 
 
 def _observations(root, expected):
-    """A missing heartbeat or catalog probe cannot count as a successful check."""
     from .update_checks import observe
-    checks = observe(root, expected)
+    return _with_missing_checks(observe(root, expected), expected)
+
+
+def _with_missing_checks(checks, expected):
+    """A missing heartbeat or catalog probe cannot count as a successful check."""
     required = set()
     for name in ('automation', 'imessage', 'whatsapp', 'gateway', 'keep_awake'):
         if expected.get(name):
@@ -309,17 +348,73 @@ def _observations(root, expected):
     return checks + [{'component': name, 'status': 'unknown', 'reason': 'probe_timeout'} for name in sorted(missing)]
 
 
+def _wait_for_checks(root, expected, components, wait):
+    """Keep the full observation and the selected checks from the same probe."""
+    deadline = time.monotonic() + wait
+    while True:
+        actual = _observations(root, expected)
+        checks = [row for row in actual if row['component'] in components] if components else actual
+        if checks and all(row['status'] == 'pass' for row in checks):
+            return actual, checks
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return actual, checks
+        time.sleep(min(.25, remaining))
+
+
 def _availability(root, components=None, *, wait=0):
     from .update_checks import desired
-    deadline = time.monotonic() + wait
-    expected = desired(root)
-    while True:
-        checks = _observations(root, expected)
-        if components:
-            checks = [row for row in checks if row['component'] in components]
-        if (checks and all(row['status'] == 'pass' for row in checks)) or time.monotonic() >= deadline:
-            return checks
-        time.sleep(.25)
+    _, checks = _wait_for_checks(root, desired(root), components, wait)
+    return checks
+
+
+def validate_finalization(state, pair, *, result=None):
+    # A same-release no-op has its own attempt but keeps the installed transaction.
+    if ((result is not None and pair['release_id'] != result['release_id'])
+            or (state.get('final_result') != 'noop' and state.get('a') != pair['transaction_id'])):
+        fail('HOST_PRODUCT_MISMATCH', component='finalization', phase='pair')
+    setup = state.get('first_setup')
+    if setup is not None:
+        if (not isinstance(setup, dict) or set(setup) != {'audio_locale', 'providers'}
+                or setup['providers'] not in (None, ['codex'])
+                or (setup['audio_locale'] is not None and (not isinstance(setup['audio_locale'], str)
+                    or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', setup['audio_locale'])))):
+            fail('NATIVE_OWNER_UNCERTAIN', component='finalization', phase='setup')
+    return setup
+
+
+def _first_setup_dependency(root, state, project, *, test_mode):
+    """First setup has no healthy baseline. Require one usable observation."""
+    from .update_checks import compare
+    if state.get('first_setup') is None:
+        return None
+    ready = project.get('status') == 'READY' and project.get('relay', {}).get('status') == 'READY'
+    if not ready and not (test_mode and project.get('status') == 'NOT_REQUESTED'):
+        return 'relay' if 'relay' in project or project.get('status') == 'READY' else 'project'
+    expected = state['desired']
+    actual = _with_missing_checks(state.get('actual', []), expected)
+    if expected['automation'] and any(row['component'] == 'scheduler' and row['status'] != 'pass'
+                                      for row in actual):
+        actual, _ = _wait_for_checks(root, expected, {'scheduler'}, wait=20)
+    checks, _, warnings = compare(state['baseline'], actual)
+    state.update(actual=actual, checks=checks, warnings=warnings)
+    return _unavailable_service(actual)
+
+
+def finalize_state(root, state, project, *, test_mode, picker):
+    """Choose one resumable dependency or close the verified installation."""
+    from .update_maintenance import resume_action
+    dependency = _first_setup_dependency(root, state, project, test_mode=test_mode)
+    if dependency:
+        state.update(phase='project_pending' if dependency in {'project', 'relay'} else 'services_pending',
+                     result='failed', outcome='failed_recoverable', reason='setup_pending',
+                     pending_dependency=dependency, next_action=resume_action(root))
+        return
+    state.pop('pending_dependency', None)
+    state.pop('first_setup', None)
+    result = state.get('final_result', 'success')
+    state.update(phase='closed', obligation='none', result=result, outcome=result,
+                 reason='already_usable' if result == 'noop' else 'updated', next_action=None, picker=picker)
 
 
 def _worker_components(service):
@@ -334,6 +429,17 @@ def _components(service):
     if service == 'gateway':
         return {'gateway', 'catalog'}
     return {service} if service else None
+
+
+def _unavailable_service(checks, *, first_setup=False):
+    required = _components('supervisor')
+    if first_setup:
+        required.remove('scheduler')  # Finalization waits and reports it as a resumable dependency.
+    return next((row['component'] for row in checks if row['component'] in required and row['status'] != 'pass'), None)
+
+
+def services_unavailable(checks, *, first_setup=False):
+    return _unavailable_service(checks, first_setup=first_setup) is not None
 
 
 def _recover_service_pause(root, *, check_only=False):
@@ -426,6 +532,38 @@ def _registered_gateway(root, pair, state, operation):
         fail('preflight_failed', component='gateway', phase='services', detail=reason.get(result.returncode, 'service_unusable'))
 
 
+def _save_operations(root, state, operation_id, completed=None):
+    """Canonical JSON sorts keys. Persist order independently of caller-chosen IDs."""
+    operations = state['service_operations']
+
+    def order(key):
+        entry = operations[key]
+        # Older receipts have no sequence. Use their last recorded probe when available.
+        checks = entry.get('result', {}).get('checks', [])
+        return entry.get('sequence', 0), max((row.get('observed_at', 0) for row in checks), default=0)
+
+    # Capture request order before a general start replaces any legacy probes.
+    ordered = sorted((key for key in operations if key != operation_id), key=order)
+    if completed:
+        # A newly confirmed pause can move past starts, never a later restart.
+        # Keep restart receipts in request order, including those just confirmed.
+        first = next(i for i, key in enumerate(ordered) if key in completed)
+        ordered[first:] = sorted(ordered[first:],
+                                 key=lambda key: operations[key].get('request', {}).get('action') == 'restart')
+        for key, receipt in completed.items():
+            operations[key].update(phase='complete', result=receipt)
+    ordered.append(operation_id)
+
+    # Protect the most recent window *and* older pending operations. A pending
+    # pause must not displace a newer restart receipt or lose its owner.
+    for sequence, key in enumerate(ordered, 1):
+        if sequence <= len(ordered) - SERVICE_HISTORY_SIZE and operations[key].get('phase') == 'complete':
+            del operations[key]
+        else:
+            operations[key]['sequence'] = sequence
+    recovery.save(root, state)
+
+
 def _reconcile(root, action='start', service=None, operation_id=None, *, wait=0):
     from . import cli
     from .app_host import start_permit, installed_pair, job_role
@@ -452,7 +590,7 @@ def _reconcile(root, action='start', service=None, operation_id=None, *, wait=0)
         managed = [label for label in managed if label.endswith(HOST_LABEL)] if available(root) else [label for label in managed if job_role(label) in roles]
         desired = [label for label in desired if label in managed]
     state = recovery.load(root)
-    operations = state.get('service_operations', {})
+    operations = state.setdefault('service_operations', {})
     operation_id = operation_id or cli._transaction_id()
     if not re.fullmatch(r'[A-Za-z0-9-]{1,96}', operation_id):
         fail('USAGE', component='operation-id', phase='parse')
@@ -467,8 +605,7 @@ def _reconcile(root, action='start', service=None, operation_id=None, *, wait=0)
         _registered_gateway(root, pair, state, 'check')
     if old is None:
         operations[operation_id] = {'request': request, 'phase': 'prepared', 'selective': selective}
-        state['service_operations'] = dict(list(operations.items())[-16:])
-        recovery.save(root, state)
+        _save_operations(root, state, operation_id)
     if action == 'restart' and operations[operation_id]['phase'] == 'prepared':
         # Configured children share their controller's native ownership boundary.
         tx = Transaction(root, operation_id, pair['release_id'], operation='product', target_manifest_sha256=pair['manifest_sha256'])
@@ -483,8 +620,7 @@ def _reconcile(root, action='start', service=None, operation_id=None, *, wait=0)
             tx._stop_native(list_present=callbacks['list_present'], stop_label=callbacks['stop_label'])
         _independent(root, tx, service, 'stop')
         operations[operation_id]['phase'] = 'stopped'
-        state['service_operations'] = operations
-        recovery.save(root, state)
+        _save_operations(root, state, operation_id)
     if action == 'restart' and (selective or operations[operation_id].get('selective') or
                                 service in {None, 'supervisor'}):
         service_update.release(root, operation_id)
@@ -511,9 +647,10 @@ def _reconcile(root, action='start', service=None, operation_id=None, *, wait=0)
     result = {'operation_id': operation_id, 'checks': checks,
               'status': 'ready' if checks and all(c['status'] == 'pass' for c in checks) else 'attention_required'}
     state = recovery.load(root)
-    operations = state.get('service_operations', operations)
+    operations = state['service_operations']
     entry = operations[operation_id]
     entry.update(phase='complete' if result['status'] == 'ready' or action != 'restart' else 'stopped', result=result)
+    completed = {}
     if action == 'start' and service is None:
         passed = {row['component'] for row in checks if row['status'] == 'pass'}
         for key, pending in operations.items():
@@ -523,10 +660,9 @@ def _reconcile(root, action='start', service=None, operation_id=None, *, wait=0)
                 if selection == 'whatsapp' and any(row['component'] == 'whatsapp_connection' for row in checks):
                     scope.add('whatsapp_connection')
                 if scope <= passed:
-                    pending.update(phase='complete', result={'operation_id': key, 'status': 'ready',
-                                   'checks': [row for row in checks if row['component'] in scope]})
-    state['service_operations'] = operations
-    recovery.save(root, state)
+                    completed[key] = {'operation_id': key, 'status': 'ready',
+                                      'checks': [row for row in checks if row['component'] in scope]}
+    _save_operations(root, state, operation_id, completed)
     return result
 
 
@@ -671,7 +807,7 @@ def execute(root, action, *, service_action=None, service=None, operation_id=Non
     from .update_maintenance import Maintenance
     from .app_host import installed_pair
     from . import cli
-    from .update_checks import desired, verify
+    from .update_checks import compare, desired, verify
     if service is not None and service not in {'supervisor', 'automation', 'imessage', 'whatsapp', 'gateway', 'keep_awake'}:
         fail('USAGE', component='service', phase='parse')
     if action == 'status':
@@ -732,12 +868,13 @@ def execute(root, action, *, service_action=None, service=None, operation_id=Non
         pair = installed_pair(root)
         state = recovery.load(root)
         outstanding = state.get('obligation', 'none') != 'none'
-        if outstanding:
-            verify(root, state.get('b') if state.get('result') == 'restored' else state.get('a') or pair['transaction_id'])
         finalize = state.get('obligation') == 'finalize'
         updating = finalize and state.get('final_result') != 'noop'
         if finalize:
+            validate_finalization(state, pair)
             _reconcile(root)
+        if outstanding:
+            verify(root, state.get('b') if state.get('result') == 'restored' else state.get('a') or pair['transaction_id'])
         if state.get('obligation') == 'verify_services':
             _reconcile(root)
         if state.get('obligation') in {'begin_b', 'resume_b', 'resume_a', 'restore_precommit'}:
@@ -757,17 +894,35 @@ def execute(root, action, *, service_action=None, service=None, operation_id=Non
                 'pending_dependency': state.get('pending_dependency'),
                 'next_action': state.get('next_action') or resume_action(root)}
     actual = _observations(root, desired(root))
-    required = {'supervisor', 'automation', 'scheduler', 'imessage', 'whatsapp_node', 'whatsapp_bridge'}
-    unusable = next((row['component'] for row in actual if row['component'] in required and row['status'] != 'pass'), None)
-    import shlex
+    unusable = services_unavailable(actual)
     command = shlex.quote(str(root/'bin/zerospace'))+' doctor update'
-    outcome = 'failed_recoverable' if unusable else 'success' if action == 'rollback' or updating else 'restored' if state.get('result') == 'restored' else 'noop'
-    reason = 'service_unusable' if unusable else 'rollback_completed' if action == 'rollback' else 'updated' if updating else 'activation_failed' if outcome == 'restored' else 'already_usable'
-    next_action = command+' services start' if unusable else command+' services verify' if action == 'rollback' or outcome == 'restored' else None
-    if outstanding or action == 'rollback':
+    restored = state.get('result') == 'restored'
+    cause = state.get('reason')
+    if cause == 'service_unusable':
+        cause = state.get('restore_reason')
+    restore_reason = 'rollback_completed' if action == 'rollback' or cause == 'rollback_completed' else 'activation_failed'
+    if unusable:
+        outcome, reason, next_action = 'failed_recoverable', 'service_unusable', command+' services start'
+    elif action == 'rollback' or restored:
+        outcome = 'success' if action == 'rollback' else 'restored'
+        reason, next_action = restore_reason, command+' services verify'
+    elif updating:
+        outcome, reason, next_action = 'success', 'updated', None
+    else:
+        outcome, reason, next_action = 'noop', 'already_usable', None
+    # Recovery can close B before we read its obligation. Publish the final
+    # service observation without losing why B restored the previous product.
+    if outstanding or action == 'rollback' or restored:
         with TransactionLock(root.parent, timeout=600):
             if pending_journals(root) or recovery.load(root) != state or installed_pair(root) != pair:
                 fail('NATIVE_RECOVERY_REQUIRED', component='transaction', phase='recovery')
+            if restored:
+                if unusable:
+                    state['restore_reason'] = restore_reason
+                else:
+                    state.pop('restore_reason', None)
+                if 'baseline' in state:
+                    state['checks'], _, state['warnings'] = compare(state['baseline'], actual)
             state.update(actual=actual, outcome=outcome, reason=reason, next_action=next_action)
             recovery.save(root, state)
     return {'status': 'restored' if action == 'rollback' else 'recovered', 'pair': pair,

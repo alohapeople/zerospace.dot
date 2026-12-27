@@ -1,6 +1,6 @@
 # ZeroSpace for macOS
 
-ZeroSpace connects Codex on your Mac to local tools and messaging. R284 is the current installer for Apple Silicon. Its minimum target is macOS 14.
+ZeroSpace connects Codex on your Mac to local tools and messaging. R285 is the current installer for Apple Silicon. Its minimum target is macOS 14.
 
 ## Install
 
@@ -76,11 +76,20 @@ Open `~/Applications/ZeroSpace Panel.app` or run `"$HOME/Library/Application Sup
 - The panel receives live updates from ZeroSpace Data while the window is open. It preserves filters and expanded rows as records change and reconnects after an interruption.
 - If the panel is moved or removed, other ZeroSpace services can still start. Reinstalling the same release can restore a missing panel without replacing an unrelated app at its destination.
 
+### R285 · Local models, Tasks and Memory
+
+- Run local MLX text models on Apple Silicon with MLX-LM. Setup is optional. GGUF and MLX models share one active slot. Check memory estimates before loading and preview which GGUF files would be removed before deleting weights.
+- The Mac panel tracks work by assignment, including when a conversation handles several Tasks. It refreshes Task activity, pending items and totals together.
+- Memory preserves source citations across history updates and handles edits and interrupted imports more reliably.
+- Task keeps pending capture and hours records separate so the previous release can still read its files. The installer improves recovery after interrupted updates.
+
+With MLX, cancelling during reasoning may delay the next reply. After reconnecting a volume, check the selected model and its measurement. If simultaneous load or unload operations report a registration change, check model status before retrying.
+
 You can give Zero a name and an optional emoji, or restore 🌑 Zero.
 
 If your Dot link predates the cloud relay, pair again. Existing cloud links remain active. Updating the onboarding text does not rewrite an existing Dot automation. Only forward requests the user has authorized. The new automation trusts original requests from ZeroSpace conversations for the specific action requested.
 
-Run the same commands to update an existing installation directly to R284. The launcher submits the verified release to the installed Doctor and prints its receipt. Check progress with:
+Run the same commands to update an existing installation directly to R285. The launcher submits the verified release to the installed Doctor and prints its receipt. Check progress with:
 
 ```sh
 "$HOME/Library/Application Support/ZeroSpace/bin/zerospace" doctor update --json

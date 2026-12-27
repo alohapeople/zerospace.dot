@@ -2,29 +2,31 @@
 from __future__ import annotations
 
 import copy
+import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 from datetime import datetime, timezone
 
 from .errors import fail
-from .metadata import matches_component_tree, atomic_write_json, sha256_file, tree_digest
+from .metadata import (_atomic_write_bytes, atomic_write_json, canonical_json,
+                       matches_component_tree, sha256_file, tree_digest)
 
 STATE = "state/installer/update-state.json"
+UPDATE_STATE_LIMIT = 512 * 1024
 
 
 def _private(root, path):
     from .app_host import lifetime_module
     if any(p.is_symlink() for p in (path, *path.parents)):
         fail("path_invalid", component="update-state", phase="recovery")
-    return lifetime_module()._private_json(path, limit=512*1024 if path == root/STATE else 65536)
+    return lifetime_module()._private_json(path, limit=UPDATE_STATE_LIMIT if path == root/STATE else 65536)
 
 
-def load(root):
-    path = root / STATE
-    state = _private(root, path) if path.exists() else {}
+def _checked_state(state):
     if not isinstance(state, dict) or state.get('v', 1) != 1:
         fail('NATIVE_OWNER_UNCERTAIN', component='update-state', phase='schema')
     if state.get('obligation', 'none') not in {'none', 'resume_a', 'restore_precommit', 'begin_b', 'resume_b', 'verify_services', 'finalize'}:
@@ -32,15 +34,29 @@ def load(root):
     return state
 
 
+def load(root):
+    path = root / STATE
+    return _checked_state(_private(root, path) if path.exists() else {})
+
+
 def save(root, state):
-    from .transaction import _fsync_dir
+    from .app_host import lifetime_module
     path = root / STATE
     if any(p.is_symlink() for p in (path, *path.parents)):
         fail("path_invalid", component="update-state", phase="recovery")
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    state.update(v=1, updated_at=datetime.now(timezone.utc).isoformat())
-    atomic_write_json(path, state)
-    _fsync_dir(path.parent)
+    snapshot = {**state, "v": 1, "updated_at": datetime.now(timezone.utc).isoformat()}
+    payload = canonical_json(snapshot)
+    if len(payload) > UPDATE_STATE_LIMIT:
+        fail("STATE_UNWRITABLE", component="update-state", phase="save", detail="state_too_large")
+    native = lifetime_module()
+    try:
+        _checked_state(json.loads(payload, object_pairs_hook=native._object))
+    except (ValueError, TypeError, RecursionError, native.NativeProtocolError):
+        fail("STATE_UNWRITABLE", component="update-state", phase="save", detail="state_unreadable")
+    # Publish precisely the checked bytes. A failed save keeps the prior
+    # receipts and pending service operations readable.
+    _atomic_write_bytes(path, payload, 0o600, overwrite=True)
+    state.update(snapshot)
 
 
 def _slot(root, transaction):
@@ -122,6 +138,7 @@ def _verify_retained_host(root, folder, descriptor):
 
 def retain_previous(transaction):
     """Rename verified old trees once; replay tolerates any completed rename."""
+    from . import panel, skills
     from .transaction import _fsync_dir, current_lock
     root = transaction.root
     if current_lock(root.parent, mode="EX") is None:
@@ -143,6 +160,11 @@ def retain_previous(transaction):
         rows.append((model, folder/'model', None))
     external = []
     for i, row in enumerate(transaction.payload["external_files"]):
+        if Path(row["destination"]).name == panel.NAME:
+            transaction._check_panel_backup(i, row, Path(row["backup"]))
+        if Path(row["destination"]).name in skills.KNOWN_NAMES:
+            transaction._skill_backup_present(i, row, Path(row["backup"]))
+            transaction._skill_backup_present(i, row, folder / f"external-{i}")
         if row["old_present"]:
             rows.append((Path(row["backup"]), folder / f"external-{i}", None))
         external.append({"destination": row["destination"], "name": f"external-{i}" if row["old_present"] else None})
@@ -160,6 +182,9 @@ def retain_previous(transaction):
     inventory = {p.name: _digest(p) for _, p, _ in rows}
     # Do not seal a user's late addition into a future rollback/prune inventory.
     transaction._check_skill_backups(retained=folder)
+    for i, row in enumerate(transaction.payload["external_files"]):
+        if Path(row["destination"]).name == panel.NAME:
+            transaction._check_panel_backup(i, row, folder / f"external-{i}")
     descriptor = {"v": 1, "transaction": transaction.transaction_id, "pair": previous,
                   "external": external, "inventory": inventory,
                   "managed_labels": transaction.payload["managed_labels"],
@@ -332,64 +357,39 @@ def compensate(transaction, *, error, list_running, list_present, stop_label, st
     transaction._cleanup(record=False)
 
 
-def restore_retained(root, *, list_running, list_present, stop_label, start_label, fault=None):
-    from .app_host import installed_pair, native_bundle, verify_installed_pair
-    from .cli import _transaction_id
-    from .transaction import Transaction, current_lock, pending_journals
+def _finish_restore(root, state):
+    """Publish B's terminal result in one write, also on replay after journal retirement."""
+    from .errors import InstallerError
+    from .preflight import _read_json_object
+    from .skills import safe_path
+    from .update_doctor import _restore_rejection_digest
 
-    if current_lock(root.parent, mode="EX") is None or pending_journals(root):
-        fail("NATIVE_RECOVERY_REQUIRED", component="compensation", phase="prepare")
-    state = load(root)
-    folder, descriptor = retained(root, state)
-    host_changed = 'replaced_by' in descriptor
-    previous = descriptor['pair']
-    if host_changed:
-        _verify_retained_host(root, folder, descriptor)
-    elif any(row['destination'] == str(native_bundle(root)) for row in descriptor['external']):
-        fail('HOST_PRODUCT_MISMATCH', component='retained-host', phase='identity')
-    active = installed_pair(root)
-    already_restored = active['release_id'] == previous['release_id'] and active['manifest_sha256'] == previous['manifest_sha256']
-    if host_changed:
-        # A package pin does not authorize a downgrade. Only a verified edge
-        # from the pair this transaction installed to its exact predecessor can.
-        if already_restored:
-            if active != {**previous, 'transaction_id': state.get('b')}:
-                fail('HOST_PRODUCT_MISMATCH', component='retained-host', phase='identity')
-        elif active != descriptor['replaced_by']:
-            fail('HOST_PRODUCT_MISMATCH', component='retained-host', phase='identity')
-    if already_restored:
-        state.update(obligation="none", phase="closed",
-                     result="restored" if state.get("obligation") in {"begin_b", "resume_b"} else state.get("result") or "noop")
-        save(root, state)
-        if state.get('a') and state.get('result') == 'restored':
-            from .logging import finish_interrupted_restore
-            finish_interrupted_restore(root, state['a'], 'restored')
-        return
-    tx = state.get("b") if state.get("obligation") in {"begin_b", "resume_b"} else _transaction_id()
-    _slot(root, tx)  # Validate before forming staging paths.
-    state.update(b=tx, phase="compensating", obligation="begin_b")
+    # Pre-marker manual rollbacks had no primary activation failure.
+    manual = state.pop("manual_rollback", None) == state["b"] or not state.get("primary")
+    state.setdefault("attempt", state.get("a") or state["retained"]["transaction"])
+    state.update(obligation="none", phase="closed", result="restored", outcome="restored",
+                 reason="rollback_completed" if manual else "activation_failed",
+                 next_action=shlex.quote(str(root / "bin/zerospace")) + " doctor update services verify")
+    state.pop("pending_dependency", None)
+    # Keep the original report intact. A missing or unreadable diagnostic
+    # must not prevent B from closing after the installed pair was verified.
+    state.pop("restore_rejection_sha256", None)
+    path = root / "state/installer/last-update.json"
+    try:
+        safe_path(path.parent)
+        previous = _restore_rejection_digest(state, _read_json_object(path))
+    except (OSError, ValueError, InstallerError, RecursionError):
+        previous = None
+    if previous:
+        state["restore_rejection_sha256"] = previous
     save(root, state)
-    # A's labels were unloaded before its journal was removed. Recheck after a
-    # crash; never trust a saved assertion about a live launchd domain.
     if state.get("a"):
-        for label in set(list_present(10)).intersection(descriptor["managed_labels"]):
-            stop_label(label)
-        _unloaded(root, descriptor["managed_labels"], list_present)
-    pause = root / "state/model-gateway/paused-for-update.json"
-    if pause.exists():
-        marker = _private(root, pause)
-        if marker.get("transaction_id") not in {state.get("a"), tx}:
-            fail("NATIVE_OWNER_UNCERTAIN", component="model-gateway", phase="compensation")
-        from .transaction import gateway_maintenance
-        gateway_maintenance(root, "pause", marker["transaction_id"])
-        atomic_write_json(pause, {**marker, "transaction_id": tx})
-    stage = root.parent / f".ZeroSpace.staging.{tx}"
-    if stage.exists():
-        # No journal exists, so this directory only contains interrupted staging.
-        if stage.is_symlink():
-            fail("path_invalid", component="compensation", phase="stage")
-        shutil.rmtree(stage)
-    stage.mkdir(mode=0o700)
+        from .logging import finish_interrupted_restore
+        finish_interrupted_restore(root, state["a"], "restored")
+    prune(root)
+
+
+def _stage_restore(root, tx, folder, descriptor, stage):
     for name in ("app", "bin", "toolchain"):
         _clone(folder / name, stage / f"{name}.new")
     if 'model' in descriptor['inventory']:
@@ -402,13 +402,92 @@ def restore_retained(root, *, list_running, list_present, stop_label, start_labe
         source = stage / f"external-{i}" if row["name"] else None
         if source is not None:
             _clone(folder / row["name"], source)
-            if host_changed and _digest(source) != descriptor['inventory'].get(row['name']):
+            if 'replaced_by' in descriptor and _digest(source) != descriptor['inventory'].get(row['name']):
                 fail('restore_failed', component='retained-host', phase='stage')
         if destination == root / "config/native-app.json":
             receipt = _private(root, source)
             receipt["transaction_id"] = tx
             atomic_write_json(source, receipt)
         pairs.append((source, destination))
+    return metadata, pairs
+
+
+def restore_retained(root, *, list_running, list_present, stop_label, start_label, fault=None):
+    from .app_host import native_bundle, verify_installed_pair
+    from .cli import _transaction_id
+    from .transaction import Transaction, current_lock, pending_journals, _transaction_pair
+
+    if current_lock(root.parent, mode="EX") is None or pending_journals(root):
+        fail("NATIVE_RECOVERY_REQUIRED", component="compensation", phase="prepare")
+    state = load(root)
+    folder, descriptor = retained(root, state)
+    host_changed = 'replaced_by' in descriptor
+    previous = descriptor['pair']
+    if host_changed:
+        _verify_retained_host(root, folder, descriptor)
+    elif any(row['destination'] == str(native_bundle(root)) for row in descriptor['external']):
+        fail('HOST_PRODUCT_MISMATCH', component='retained-host', phase='identity')
+    active = _transaction_pair(root)
+    resuming = state.get("obligation") in {"begin_b", "resume_b"}
+    already_restored = active['release_id'] == previous['release_id'] and active['manifest_sha256'] == previous['manifest_sha256']
+    if host_changed:
+        # A package pin does not authorize a downgrade. Only a verified edge
+        # from the pair this transaction installed to its exact predecessor can.
+        if already_restored:
+            if active != {**previous, 'transaction_id': state.get('b')}:
+                fail('HOST_PRODUCT_MISMATCH', component='retained-host', phase='identity')
+        elif active != descriptor['replaced_by']:
+            fail('HOST_PRODUCT_MISMATCH', component='retained-host', phase='identity')
+    if already_restored:
+        if resuming:
+            if active["transaction_id"] != state.get("b"):
+                fail("restore_failed", component="retained", phase="identity")
+            _finish_restore(root, state)
+        return
+    tx = state.get("b") if resuming else _transaction_id()
+    _slot(root, tx)  # Validate before forming staging paths.
+    # Only automatic compensation may inherit A's pause. Reject a foreign
+    # marker before staging or creating a journal that would try to resume it.
+    pause = root / "state/model-gateway/paused-for-update.json"
+    if pause.exists() or pause.is_symlink():
+        if not resuming:
+            fail("NATIVE_OWNER_UNCERTAIN", component="model-gateway", phase="compensation")
+        marker = _private(root, pause)
+        if marker.get("transaction_id") != tx:
+            if (state.get("manual_rollback") == tx or not state.get("a")
+                    or marker.get("transaction_id") != state["a"]):
+                fail("NATIVE_OWNER_UNCERTAIN", component="model-gateway", phase="compensation")
+            from .transaction import gateway_maintenance
+            gateway_maintenance(root, "pause", state["a"])
+            marker = _private(root, pause)  # Pausing may have refreshed the process identity.
+            if marker.get("transaction_id") != state["a"]:
+                fail("NATIVE_OWNER_UNCERTAIN", component="model-gateway", phase="compensation")
+            atomic_write_json(pause, {**marker, "transaction_id": tx})
+    stage = root.parent / f".ZeroSpace.staging.{tx}"
+    if stage.is_symlink() or (stage.exists() and not resuming):
+        fail("path_invalid", component="compensation", phase="stage")
+    if stage.exists():
+        # A previous B died during staging, before its journal existed.
+        shutil.rmtree(stage)
+    prior = state.copy()
+    if not resuming:
+        # A closed A is not a failed activation. Record the request for crash
+        # recovery, but keep the current services live throughout staging.
+        state.setdefault("attempt", state.get("a") or descriptor["transaction"])
+        state.update(b=tx, manual_rollback=tx, phase="staging", obligation="resume_b")
+        save(root, state)
+    try:
+        stage.mkdir(mode=0o700)
+        try:
+            metadata, pairs = _stage_restore(root, tx, folder, descriptor, stage)
+        except Exception:
+            shutil.rmtree(stage)
+            raise
+    except Exception:
+        if not resuming:
+            save(root, prior)
+        raise
+
     from .logging import EventLogger
     logger = EventLogger(root, tx)
     logger.attempt = state.get('attempt', tx)
@@ -417,15 +496,15 @@ def restore_retained(root, *, list_running, list_present, stop_label, start_labe
     expected = {**previous, 'transaction_id': tx}
 
     def verify_integrity():
-        pair = installed_pair(root, metadata=metadata)
+        pair = _transaction_pair(root, metadata)
         if host_changed and pair != expected:
             fail('HOST_PRODUCT_MISMATCH', component='retained-host', phase='stage')
 
     def verify():
-        verify_installed_pair(root, expected if host_changed else installed_pair(root))
+        verify_installed_pair(root, expected if host_changed else _transaction_pair(root))
 
     # Transaction.commit revalidates destination paths against the native schema.
-    state.update(obligation="resume_b")
+    state.update(phase="compensating", obligation="resume_b")
     save(root, state)
     if fault:
         fault("B_STAGED")
@@ -437,18 +516,18 @@ def restore_retained(root, *, list_running, list_present, stop_label, start_labe
                            restored_preflight=lambda: None, verify_integrity=verify_integrity, verify=verify,
                            external_files=pairs)
     except BaseException as exc:
+        steps = transaction.payload["completed_steps"]
+        if (not resuming and "ROLLED_BACK" in steps and not pending_journals(root)
+                and not any(step.startswith("INTENT_") for step in steps)):
+            # Admission failed before a swap. The common path has restored
+            # the running labels and released its pause; no B is outstanding.
+            save(root, prior)
+            raise
         state = load(root)
         state.update(secondary={"code": getattr(exc, "code", "resume_failed")}, obligation="resume_b")
         save(root, state)
         raise
-    state = load(root)
-    state.update(obligation="none", phase="closed", result="restored", outcome="restored",
-                 reason="activation_failed", next_action=None)
-    save(root, state)
-    if state.get('a'):
-        from .logging import finish_interrupted_restore
-        finish_interrupted_restore(root, state['a'], 'restored')
-    prune(root)
+    _finish_restore(root, load(root))
 
 
 def resume_gap(root, **services):

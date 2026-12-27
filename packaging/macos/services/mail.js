@@ -41,6 +41,14 @@ function compose(p) {
     }
     const acc = accountFor(p.account), m = originalMessage(acc);
     if (p.action === "read") {
+        if (p.source && p.attachment) {
+            const matches = (m.mailAttachments() || []).filter(a => a.name() === p.attachment);
+            if (matches.length > 1) throw Error("attachment_missing_or_ambiguous");
+            if (matches.length) {
+                if (!matches[0].downloaded()) throw Error("attachment_incomplete");
+                return {source:m.source(), attachment:{bytes:matches[0].fileSize(), downloaded:true}};
+            }
+        }
         if (p.source) return {source:m.source()};
         return {subject:m.subject(), sender:m.sender(), body:String(m.content()), headers:m.allHeaders(),
                 attachments:(m.mailAttachments() || []).map(a => ({name:a.name(), bytes:a.fileSize(), downloaded:a.downloaded()}))};

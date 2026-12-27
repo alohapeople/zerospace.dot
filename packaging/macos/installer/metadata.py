@@ -35,6 +35,11 @@ _SOURCE_CACHE = re.compile(r"(.+)\.cpython-313(?:\.opt-[12])?\.pyc")
 
 
 def _runtime_cache_entry(entry: Path, tree: Path, component: str) -> bool:
+    if component == "panel":
+        if entry.name != ".DS_Store":
+            return False
+        info = entry.lstat()
+        return stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not (info.st_mode & 0o111)
     relative = entry.relative_to(tree)
     prefix = ("venv", "lib", "python3.13", "site-packages") if component == "app" else ("python", "lib", "python3.13")
     if component not in {"app", "toolchain"} or relative.parts[:len(prefix)] != prefix:
@@ -100,19 +105,30 @@ def read_metadata(root: Path) -> dict[str, Any]:
     return read_metadata_file(root / "config" / "installed-release.json")
 
 
-def read_metadata_file(path: Path) -> dict[str, Any]:
-    """Apply the same receipt checks to an active or transaction-owned copy."""
-    from .skills import LAUNCHERS, PREVIOUS_PROJECT_LAUNCHERS, metadata_generation
+def _receipt_bytes(path: Path) -> bytes:
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         try:
-            with os.fdopen(fd, "r", encoding="utf-8", closefd=False) as handle:
-                info = os.fstat(handle.fileno())
-                if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600:
-                    raise ValueError
-                value = json.load(handle)
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600:
+                raise ValueError
+            with os.fdopen(fd, "rb", closefd=False) as handle:
+                return handle.read()
         finally:
             os.close(fd)
+    except (OSError, ValueError):
+        fail("installed_metadata_invalid", component="metadata", phase="read")
+
+
+def read_metadata_file(path: Path) -> dict[str, Any]:
+    """Apply the same receipt checks to an active or transaction-owned copy."""
+    return _parse_receipt(_receipt_bytes(path))
+
+
+def _parse_receipt(data: bytes) -> dict[str, Any]:
+    from .skills import LAUNCHERS, PREVIOUS_PROJECT_LAUNCHERS, metadata_generation
+    try:
+        value = json.loads(data.decode("utf-8"))
         valid = (
             isinstance(value, dict)
             and set(value) in (
@@ -170,14 +186,26 @@ def read_metadata_file(path: Path) -> dict[str, Any]:
         fail("installed_metadata_invalid", component="metadata", phase="read")
 
 
+def restore_metadata(previous: Path, active: Path) -> None:
+    """Keep the live commit authority readable throughout a rollback."""
+    data = _receipt_bytes(previous)
+    if (active.exists() or active.is_symlink()) and _receipt_bytes(active) == data:
+        return
+    _parse_receipt(data)
+    _atomic_write_bytes(active, data, 0o600, overwrite=True)
+
+
 def atomic_write_json(path: Path, value: Any, mode: int = 0o600, *, overwrite: bool = True) -> None:
+    _atomic_write_bytes(path, canonical_json(value), mode, overwrite=overwrite)
+
+
+def _atomic_write_bytes(path: Path, payload: bytes, mode: int, *, overwrite: bool) -> None:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     temp = path.with_name(f".{path.name}.tmp.{os.getpid()}.{uuid4().hex}")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(temp, flags, mode)
     try:
         try:
-            payload = canonical_json(value)
             remaining = memoryview(payload)
             while remaining:
                 count = os.write(fd, remaining)

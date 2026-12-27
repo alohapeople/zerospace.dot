@@ -1707,21 +1707,15 @@ def _finish_install(root, result, *, providers=None, audio_locale=None, logger=N
     # These operations are idempotent and belong to finalization, including a
     # cold doctor resume after the product journal has already been retired.
     from .update_recovery import load, save, prune
+    from .update_doctor import finalize_state, validate_finalization
     from .app_host import installed_pair, lifetime_module
     initial = load(root)
     finalizing = initial.get("obligation") == "finalize"
-    setup = initial.get("first_setup") if finalizing else None
+    setup = None
     if finalizing:
         pair = installed_pair(root)
-        if (pair["release_id"] != result["release_id"] or
-                (initial.get("final_result") != "noop" and initial.get("a") != pair["transaction_id"])):
-            fail("HOST_PRODUCT_MISMATCH", component="finalization", phase="pair")
+        setup = validate_finalization(initial, pair, result=result)
     if setup is not None:
-        if (not isinstance(setup, dict) or set(setup) != {"audio_locale", "providers"}
-                or setup["providers"] not in (None, ["codex"])
-                or (setup["audio_locale"] is not None and (not isinstance(setup["audio_locale"], str)
-                    or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", setup["audio_locale"])))):
-            fail("NATIVE_OWNER_UNCERTAIN", component="finalization", phase="setup")
         providers = providers or setup["providers"]
         audio_locale = audio_locale or setup["audio_locale"]
     if "routing" not in result:
@@ -1748,32 +1742,22 @@ def _finish_install(root, result, *, providers=None, audio_locale=None, logger=N
         notify(result["project"]["message"])
     result["restart_required"] = _codex_restart_required(result)
     if logger is not None: logger.emit("project", "prepared", status=result["project"].get("status"))
+    event = "complete"
     if finalizing:
         with TransactionLock(root.parent, timeout=600):
             from .update_checks import verify as verify_services
-            from .update_maintenance import resume_action
             state = load(root)
             if (installed_pair(root) != pair or state.get("a") != initial.get("a")
                     or state.get("obligation") != "finalize" or state.get("first_setup") != setup):
                 fail('HOST_PRODUCT_MISMATCH', component='finalization', phase='pair')
             verify_services(root, state.get('a') or pair['transaction_id'])
             state = load(root)
-            project = result["project"]
-            ready = project.get("status") == "READY" and project.get("relay", {}).get("status") == "READY"
-            skipped = _test_mode() and project.get("status") == "NOT_REQUESTED"
-            if setup is not None and not (ready or skipped):
-                dependency = "relay" if "relay" in project or project.get("status") == "READY" else "project"
-                state.update(phase="project_pending", result="failed", outcome="failed_recoverable",
-                             reason="setup_pending", pending_dependency=dependency, next_action=resume_action(root))
+            finalize_state(root, state, result["project"], test_mode=_test_mode(),
+                           picker=result.get("model_gateway", {}).get("picker"))
+            if state.get("pending_dependency"):
+                event = state["phase"]
                 result.update(setup_complete=False, outcome=state["outcome"], next_action=state["next_action"],
-                              pending_dependency=dependency)
-            else:
-                state.pop("pending_dependency", None)
-                state.pop("first_setup", None)
-                state.update(phase="closed", obligation="none", result=state.get("final_result", "success"),
-                             outcome=state.get("final_result", "success"),
-                             reason="already_usable" if state.get("final_result") == "noop" else "updated", next_action=None,
-                             picker=result.get("model_gateway", {}).get("picker"))
+                              pending_dependency=state["pending_dependency"])
             save(root, state)
             prune(root)
             if state['outcome'] == 'success':
@@ -1785,8 +1769,7 @@ def _finish_install(root, result, *, providers=None, audio_locale=None, logger=N
                 if owner.get("owner") == lifetime_module().process_identity(os.getpid()):
                     marker.unlink()
     if logger is not None:
-        logger.emit("installer", "project_pending" if result.get("setup_complete") is False else "complete",
-                    status=result["status"])
+        logger.emit("installer", event, status=result["status"])
     return result
 
 
@@ -2454,7 +2437,8 @@ def _install_or_update(source_value: str, root: Path, *, check_only: bool = Fals
                 if native_flow:
                     channel_admin.repair_installed_imessage_defaults(root)
                 from . import panel
-                missing_panel = panel.receipt_hash(existing) and not panel.verify(root, existing, allow_missing=True)
+                missing_panel = panel.receipt_hash(existing) and not panel.verify(
+                    root, existing, allow_missing=True, allow_finder_metadata=True)
                 if missing_panel or repair_skills:
                     with tempfile.TemporaryDirectory(prefix=".ZeroSpace.skill-verify.", dir=parent) as temporary:
                         work = Path(temporary)
@@ -2472,14 +2456,14 @@ def _install_or_update(source_value: str, root: Path, *, check_only: bool = Fals
                     fail('preflight_failed', component='task-routing-installation', phase='verify')
                 if native_flow:
                     from .update_checks import capture, verify as verify_services
-                    from .update_doctor import _reconcile
+                    from .update_doctor import _reconcile, services_unavailable, validate_finalization
                     from .update_recovery import load
                     state = load(root)
                     if state.get('obligation') != 'finalize':
                         state = capture(root, maintenance.attempt, noop=True)
+                    validate_finalization(state, existing)
                     reconciled = _reconcile(root, operation_id=state['a'])
-                    mandatory = {'supervisor', 'automation', 'scheduler', 'imessage', 'whatsapp_node', 'whatsapp_bridge'}
-                    if any(row['component'] in mandatory and row['status'] != 'pass' for row in reconciled['checks']):
+                    if services_unavailable(reconciled['checks'], first_setup=state.get('first_setup') is not None):
                         fail('preflight_failed', component='services', phase='resume', detail='service_unusable')
                     verify_services(root, state['a'])
                 from .mail_model import ensure as prepare_mail_classifier
@@ -3018,6 +3002,12 @@ def run_gui_action(root: Path, arguments: list[str]) -> int:
 
 
 DOCTOR_OPERATIONS = ("status", "route", "repair", "add-host", "update", "models", "memory")
+DOCTOR_HELP = {
+    "status": "Show a read-only report of the Codex connection and shared reader.",
+    "repair": ("Recover the Codex connection and shared reader. This may start an enabled but stopped "
+               "iMessage channel. Explicitly disabled channels stay disabled. Check codex, reader and "
+               "imessage separately in the JSON result."),
+}
 
 
 def _nonnegative_seconds(value: str) -> int:
@@ -3088,7 +3078,8 @@ def _run_cli(argv: list[str], *, chat_send: bool = False) -> int:
     doctor.add_argument("--json", action="store_true")
     doctor_commands = doctor.add_subparsers(dest="doctor_operation")
     for operation in DOCTOR_OPERATIONS:
-        child = doctor_commands.add_parser(operation)
+        description = DOCTOR_HELP.get(operation)
+        child = doctor_commands.add_parser(operation, help=description, description=description)
         if operation == "memory":
             child.add_argument("--repair", action="store_true")
         child.add_argument("--json", action="store_true")

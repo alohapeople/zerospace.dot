@@ -16,13 +16,17 @@ TARGETS = ("messages", "mail", "notes", "calendar", "contacts", "reminders")
 STATUS_GROUPS = (("messages",), ("mail",), ("notes",), ("calendar", "contacts", "reminders"))
 STATES = {"granted", "not_determined", "denied", "restricted", "unknown"}
 DETAIL = re.compile(r"[a-z0-9_]{1,64}")
+NEGATIVE_OSSTATUS = re.compile(r"osstatus_-[1-9][0-9]{0,9}")
 
 
 def _row(value: object, *, request: bool) -> dict:
     if (not isinstance(value, dict) or set(value) != {"permission", "state", "requested", "detail"}
             or value["permission"] not in TARGETS or value["state"] not in STATES
             or type(value["requested"]) is not bool or (value["requested"] and not request)
-            or not isinstance(value["detail"], str) or not DETAIL.fullmatch(value["detail"])):
+            or not isinstance(value["detail"], str)):
+        raise ValueError("permission_response_invalid")
+    if not DETAIL.fullmatch(value["detail"]) and not (
+            value["state"] == "unknown" and not value["requested"] and NEGATIVE_OSSTATUS.fullmatch(value["detail"])):
         raise ValueError("permission_response_invalid")
     return dict(value)
 
