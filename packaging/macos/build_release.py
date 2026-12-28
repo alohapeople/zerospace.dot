@@ -514,8 +514,8 @@ def prepare_model_gateway(repo: Path, work: Path, *, node: Path | None = None, n
 # Every gateway source ships. A test compares this list with the source folder.
 GATEWAY_SOURCES = ("antigravity.mjs", "atomic.mjs", "omlx.mjs", "catalog-cache.mjs", "catalog-observation.mjs", "catalog.mjs", "claude-quota.mjs", "claude-intelligence.mjs",
                    "gateway.mjs", "image-history.mjs", "intelligence.mjs", "local-engine.mjs", "models.mjs",
-                   "ollama-catalog.mjs", "ollama.mjs", "protocol.mjs", "search.mjs", "server.mjs", "session.mjs",
-                   "workspace-harness.mjs")
+                   "ollama-catalog.mjs", "ollama.mjs", "protocol.mjs", "quota-coordinator.mjs", "search.mjs", "server.mjs", "session.mjs",
+                   "native-notes.mjs", "shared-quotas.mjs", "workspace-harness.mjs")
 ENGINE_PAYLOAD = (("llama-server", "payload/libexec/zerospace-llama-server", 0o755),
                   ("engine.json", "payload/libexec/llama-engine.json", 0o644),
                   ("LICENSES.txt", "payload/libexec/llama-server-LICENSES.txt", 0o644))

@@ -1,6 +1,6 @@
 # ZeroSpace for macOS
 
-ZeroSpace connects Codex on your Mac to local tools and messaging. R288 is the current installer for Apple Silicon. Its minimum target is macOS 14.
+ZeroSpace connects Codex on your Mac to local tools and messaging. R289 is the current installer for Apple Silicon. Its minimum target is macOS 14.
 
 ## Install
 
@@ -76,6 +76,13 @@ Open `~/Applications/ZeroSpace Panel.app` or run `"$HOME/Library/Application Sup
 - The panel receives live updates from ZeroSpace Data while the window is open. It preserves filters and expanded rows as records change and reconnects after an interruption.
 - If the panel is moved or removed, other ZeroSpace services can still start. Reinstalling the same release can restore a missing panel without replacing an unrelated app at its destination.
 
+### R289 · Intelligence and shared quotas
+
+- Intelligence uses native Gemini effort controls when available and respects explicit selections.
+- New preferences and quota changes are added to new input when the conversation history can be preserved.
+- Home and Intelligence share recent OpenAI and Claude quota readings, even with the panel closed. Status requests a background refresh. Gemini quotas require a live reading.
+- Home keeps valid readings during a gateway restart and removes them when the account changes or the readings expire.
+
 ### R288 · Panel histories, Memory and Home
 
 - Open task histories and participant logs at the latest section. Move between sections, jump to either end or select the original in Finder. Task histories wrap long lines.
@@ -109,7 +116,7 @@ You can give Zero a name and an optional emoji, or restore 🌑 Zero.
 
 If your Dot link predates the cloud relay, pair again. Existing cloud links remain active. Updating the onboarding text does not rewrite an existing Dot automation. Only forward requests the user has authorized. The new automation trusts original requests from ZeroSpace conversations for the specific action requested.
 
-Run the same commands to update an existing installation directly to R288. The launcher submits the verified release to the installed Doctor and prints its receipt. Check progress with:
+Run the same commands to update an existing installation directly to R289. The launcher submits the verified release to the installed Doctor and prints its receipt. Check progress with:
 
 ```sh
 "$HOME/Library/Application Support/ZeroSpace/bin/zerospace" doctor update --json
