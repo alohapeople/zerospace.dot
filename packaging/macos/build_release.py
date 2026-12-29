@@ -504,15 +504,15 @@ def prepare_model_gateway(repo: Path, work: Path, *, node: Path | None = None, n
     version = subprocess.run([str(node), "--version"], capture_output=True, text=True, check=True)
     if version.stdout.strip() != "v24.21.0":
         raise SystemExit("The model gateway requires the pinned Node toolchain.")
-    subprocess.run([str(npm), "ci", "--offline", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=target, env=env, check=True, timeout=300,
+    subprocess.run([str(npm), "ci", "--offline", "--omit=dev", "--omit=optional", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=target, env=env, check=True, timeout=300,
                    stdout=subprocess.DEVNULL)
-    subprocess.run([str(node), "--input-type=module", "-e", "await import('ws');await import('@modelcontextprotocol/sdk/client/index.js')"],
+    subprocess.run([str(node), "--input-type=module", "-e", "await import('ws');await import('@modelcontextprotocol/sdk/client/index.js');await import('@microsoft/copilot-sdk')"],
                    cwd=target, env=env, check=True, timeout=30)
     return target / "node_modules"
 
 
 # Every gateway source ships. A test compares this list with the source folder.
-GATEWAY_SOURCES = ("antigravity.mjs", "atomic.mjs", "omlx.mjs", "catalog-cache.mjs", "catalog-observation.mjs", "catalog.mjs", "claude-quota.mjs", "claude-intelligence.mjs",
+GATEWAY_SOURCES = ("copilot-cli.mjs", "copilot-observations.mjs", "quota-writer.mjs", "copilot-quota.mjs", "copilot.mjs", "desktop-session.mjs", "antigravity.mjs", "atomic.mjs", "omlx.mjs", "catalog-cache.mjs", "catalog-observation.mjs", "catalog.mjs", "claude-quota.mjs", "claude-intelligence.mjs",
                    "gateway.mjs", "image-history.mjs", "intelligence.mjs", "local-engine.mjs", "models.mjs",
                    "ollama-catalog.mjs", "ollama.mjs", "protocol.mjs", "quota-coordinator.mjs", "search.mjs", "server.mjs", "session.mjs",
                    "native-notes.mjs", "shared-quotas.mjs", "workspace-harness.mjs")

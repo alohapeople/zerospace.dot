@@ -1,6 +1,6 @@
 # ZeroSpace for macOS
 
-ZeroSpace connects Codex on your Mac to local tools and messaging. R290 is the current installer for Apple Silicon. Its minimum target is macOS 14.
+ZeroSpace connects Codex on your Mac to local tools and messaging. R291 is the current installer for Apple Silicon. Its minimum target is macOS 14.
 
 ## Install
 
@@ -76,6 +76,13 @@ Open `~/Applications/ZeroSpace Panel.app` or run `"$HOME/Library/Application Sup
 - The panel receives live updates from ZeroSpace Data while the window is open. It preserves filters and expanded rows as records change and reconnects after an interruption.
 - If the panel is moved or removed, other ZeroSpace services can still start. Reinstalling the same release can restore a missing panel without replacing an unrelated app at its destination.
 
+### R291 · Persistent Mode, GitHub Copilot and shared quotas
+
+- Task can open a new conversation in native Persistent Mode on supported models. The first turn inherits the selection. Intelligence reports selection and execution separately.
+- A signed-in GitHub Copilot CLI can run a ZeroSpace worker with the usual instructions, context and tools. Auto lets Copilot choose the model and reasoning level. Intelligence shows the reported model, effort and token counts, including cache use when available.
+- Home, Data and Intelligence now share GitHub Copilot plan and quota information alongside OpenAI, Claude and Gemini. Account limits keep their own units and renewal dates.
+- During a conversation, the next turn can use the latest available Copilot or Claude reading while a refresh is still running. A partial update preserves other valid limits for the same account and plan.
+
 ### R290 · Task hours, conversation archiving and model settings
 
 - Task records each contributor’s hours, distinguishes a declared zero from a missing entry and counts completed routines once. Zero can record supervision across Tasks.
@@ -123,7 +130,7 @@ You can give Zero a name and an optional emoji, or restore 🌑 Zero.
 
 If your Dot link predates the cloud relay, pair again. Existing cloud links remain active. Updating the onboarding text does not rewrite an existing Dot automation. Only forward requests the user has authorized. The new automation trusts original requests from ZeroSpace conversations for the specific action requested.
 
-Run the same commands to update an existing installation directly to R290. The launcher submits the verified release to the installed Doctor and prints its receipt. Check progress with:
+Run the same commands to update an existing installation directly to R291. The launcher submits the verified release to the installed Doctor and prints its receipt. Check progress with:
 
 ```sh
 "$HOME/Library/Application Support/ZeroSpace/bin/zerospace" doctor update --json
