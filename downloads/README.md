@@ -5,13 +5,13 @@
 Use the [guided installation](../README.md#install) or download the [release archive](https://github.com/alohapeople/zerospace.dot/releases/download/r292/ZeroSpace-R292-macos-arm64.tar.gz). The archive is about 354 MiB. Its SHA-256 digest is:
 
 ```text
-9eee439dff23490319af4aab7bf814d05479c6c1956eb9e0d70cba665eb3fd42
+efb1a2e084a955aa670bcc4a921482e7b2ba23be0ee747621928c8c437bd0a07
 ```
 
 For updates, follow the [R292 update procedure](../README.md#update). For a first installation only, verify the archive, extract it and run this command from the extracted `R292` directory:
 
 ```sh
-/bin/sh ./zerospace-bootstrap-1.1.0.sh --source "$PWD" --expected-manifest-sha256 57217dc1b6883ffea982154cdc216a25c8b27a060d24f5798655f6dd6fb81114 --gui
+/bin/sh ./zerospace-bootstrap-1.1.0.sh --source "$PWD" --expected-manifest-sha256 b3500bf6bdd94eda102a2abb83b47be276572af2d1b60dbdb025abe5cf730a93 --gui
 ```
 
 ### Component downloads

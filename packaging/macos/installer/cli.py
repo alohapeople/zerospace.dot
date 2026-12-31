@@ -519,12 +519,15 @@ def _prepare_stage(manifest: Manifest, acquired: dict[str, Path], workspace: Pat
     extract_tar(acquired[app_asset.id], app, strip_components=1, max_entries=20_000, max_expanded=512 * 1024 * 1024)
     if "license-runtime" in acquired:
         from . import license_runtime
+        verifier = manifest.asset("license-runtime")
+        if (verifier.sha256, verifier.size) not in (license_runtime.PRODUCTION, license_runtime.TRIAL):
+            fail("manifest_invalid", component="license-runtime", phase="stage", detail="unapproved license tool")
         runtime = app / "libexec" / license_runtime.NAME
         if runtime.parent.is_symlink() or runtime.is_symlink() or runtime.exists():
             fail("preflight_failed", component="license-runtime", phase="stage")
         shutil.copyfile(acquired["license-runtime"], runtime)
         runtime.chmod(0o755)
-        if sha256_file(runtime) != manifest.asset("license-runtime").sha256:
+        if sha256_file(runtime) != verifier.sha256:
             fail("hash_mismatch", component="license-runtime", phase="stage")
         _run(["/usr/bin/codesign", "--verify", "--strict", str(runtime)],
              timeout=15, code="preflight_failed", component="license-runtime")

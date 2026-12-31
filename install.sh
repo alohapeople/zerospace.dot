@@ -13,8 +13,8 @@ fi
 
 origin=https://github.com/alohapeople/zerospace.dot/releases/download
 archive_name=ZeroSpace-R292-macos-arm64.tar.gz
-archive_sha=9eee439dff23490319af4aab7bf814d05479c6c1956eb9e0d70cba665eb3fd42
-manifest_sha=57217dc1b6883ffea982154cdc216a25c8b27a060d24f5798655f6dd6fb81114
+archive_sha=efb1a2e084a955aa670bcc4a921482e7b2ba23be0ee747621928c8c437bd0a07
+manifest_sha=b3500bf6bdd94eda102a2abb83b47be276572af2d1b60dbdb025abe5cf730a93
 
 /bin/mkdir -p "$HOME/Downloads"
 work=$(/usr/bin/mktemp -d "$HOME/Downloads/ZeroSpace-R292.XXXXXX")
