@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "source_sha256": "74ddbe4d55d1acf08fcb3f638c78707103eae26c1e3515f9ca11f6e7862012b0",
+  "source_sha256": "bc2649299dfbd4832c68c97dd4e31b6300540489eae8191e57561ae01df8475f",
   "artifact": {
-    "name": "zerospace-panel-arm64-14b3e0005b0ed4a4.tar.gz",
-    "size": 3104787,
-    "sha256": "14b3e0005b0ed4a4d01f387a1ef6bf3df531ec3e58a6937d381b410fddbf5323"
+    "name": "zerospace-panel-arm64-8b8ca9255e7c380a.tar.gz",
+    "size": 3114577,
+    "sha256": "8b8ca9255e7c380a9ef972d60cdbeddad65a3e8115aad4436ffd3e4f4e87cdee"
   }
 }

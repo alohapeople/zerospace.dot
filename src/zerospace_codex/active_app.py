@@ -30,13 +30,17 @@ FINAL_VALIDATION_SECONDS = 30
 SYSTEM_COMMAND_SECONDS = 5
 SYSTEM_OUTPUT_BYTES = 4 * 1024 * 1024
 PROFILE_DATABASE = re.compile(r'(?:state|logs)_[0-9]+\.sqlite')
-_verification_cache: ContextVar[tuple[dict, bool] | None] = ContextVar("code_verification_scope", default=None)
+_verification_cache: ContextVar[tuple[dict, bool, bool] | None] = ContextVar("code_verification_scope", default=None)
 
 
 @contextmanager
-def verification_scope(*, check_resources: bool = False):
-    """Deduplicate signatures within one opening or resource-checked operation."""
-    token = _verification_cache.set(({}, check_resources))
+def verification_scope(*, check_resources: bool = False, send_timeouts: bool = False):
+    """Deduplicate signatures within one opening or resource-checked operation.
+
+    Only a send stops discovery when one system command outlives its closed
+    output. A status query skips that candidate and tries the next server.
+    """
+    token = _verification_cache.set(({}, check_resources, send_timeouts))
     try:
         yield
     finally:
@@ -170,7 +174,7 @@ def _run_system_command(command: list[str], *, deadline: float) -> tuple[bytes, 
         scope = _verification_cache.get()
         # A child can outlive closed output pipes. Classify that deadline for
         # the scoped send without changing other clients' failure contracts.
-        raise ActiveAppError("discovery_timeout" if scope and scope[1] else "app_identity_unverified") from exc
+        raise ActiveAppError("discovery_timeout" if scope and scope[2] else "app_identity_unverified") from exc
     except OSError as exc:
         raise ActiveAppError("app_identity_unverified") from exc
     finally:
@@ -241,7 +245,7 @@ def _read_code_identity(process: ProcessIdentity, *, deadline: float) -> CodeIde
         raise ActiveAppError("app_identity_unverified")
     before = _file_identity(process.executable)
     scope = _verification_cache.get()
-    cache, check_resources = scope if scope is not None else (None, False)
+    cache, check_resources, _ = scope if scope is not None else (None, False, False)
     resources = _sealed_bundle_stamp(process.executable, deadline=deadline) if check_resources else ()
     cache_key = (process.executable, before, resources)
     cached = cache.get(cache_key) if cache is not None and resources is not None else None

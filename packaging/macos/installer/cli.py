@@ -2123,6 +2123,10 @@ def _doctor_command(args, root: Path) -> int:
                                                               "component": "doctor", "phase": operation}]}
         print(json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
         return 0 if ok else 34
+    if operation == "panel":
+        from .panel import doctor
+        data = doctor(root, args.panel_action)
+        return emit(data["state"] in {"running", "closed"}, data, "PANEL_UNVERIFIED")
     if operation == "memory":
         from .embedding_model import ensure
         return emit(True, ensure(root, root, check_only=not args.repair, test_mode=_test_mode()))
@@ -3022,8 +3026,9 @@ def run_gui_action(root: Path, arguments: list[str]) -> int:
     return code
 
 
-DOCTOR_OPERATIONS = ("overview", "status", "route", "repair", "add-host", "update", "models", "memory")
+DOCTOR_OPERATIONS = ("overview", "status", "route", "repair", "add-host", "update", "models", "memory", "panel")
 DOCTOR_HELP = {
+    "panel": "Check the loaded Panel release, close it normally or restart a running instance.",
     "overview": "Show the same read-only service report as the Panel Status tab.",
     "status": "Show a read-only report of the Codex connection and shared reader.",
     "repair": ("Recover the Codex connection and shared reader. This may start an enabled but stopped "
@@ -3102,6 +3107,8 @@ def _run_cli(argv: list[str], *, chat_send: bool = False) -> int:
     for operation in DOCTOR_OPERATIONS:
         description = DOCTOR_HELP.get(operation)
         child = doctor_commands.add_parser(operation, help=description, description=description)
+        if operation == "panel":
+            child.add_argument("panel_action", choices=("status", "close", "restart"))
         if operation == "memory":
             child.add_argument("--repair", action="store_true")
         child.add_argument("--json", action="store_true")

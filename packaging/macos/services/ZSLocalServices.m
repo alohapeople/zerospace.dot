@@ -17,6 +17,29 @@ static BOOL IDs(id x) {
     for (id value in x) if (!Text(value)) return NO;
     return YES;
 }
+static NSData *IconPhoto(NSString *icon) {
+    if (!Text(icon) || [icon rangeOfComposedCharacterSequenceAtIndex:0].length!=icon.length) return nil;
+    NSBitmapImageRep *bitmap=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+        pixelsWide:192 pixelsHigh:192 bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES
+        isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+    NSGraphicsContext *context=[NSGraphicsContext graphicsContextWithBitmapImageRep:bitmap];
+    if (!context) return nil;
+    [NSGraphicsContext saveGraphicsState];
+    [NSGraphicsContext setCurrentContext:context];
+    [[NSColor whiteColor] setFill];
+    NSRectFill(NSMakeRect(0,0,192,192));
+    NSDictionary *attrs=@{NSFontAttributeName:[NSFont systemFontOfSize:144]};
+    NSSize size=[icon sizeWithAttributes:attrs];
+    [icon drawAtPoint:NSMakePoint((192-size.width)/2,(192-size.height)/2) withAttributes:attrs];
+    [NSGraphicsContext restoreGraphicsState];
+    return [bitmap representationUsingType:NSBitmapImageFileTypeJPEG properties:@{}];
+}
+static NSString *PhotoRevision(CNContact *c) {
+    if (![c isKeyAvailable:CNContactImageDataKey] || !c.imageData.length) return @"";
+    unsigned char bytes[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(c.imageData.bytes,(CC_LONG)c.imageData.length,bytes);
+    return [[NSData dataWithBytes:bytes length:sizeof(bytes)] base64EncodedStringWithOptions:0];
+}
 static NSArray *ContactKeys(void) {
     return @[CNContactIdentifierKey,CNContactGivenNameKey,CNContactFamilyNameKey,CNContactOrganizationNameKey,CNContactEmailAddressesKey,CNContactPhoneNumbersKey];
 }
@@ -24,13 +47,27 @@ static NSDictionary *Contact(CNContact *c, NSString *container) {
     NSMutableArray *emails=[NSMutableArray array], *phones=[NSMutableArray array];
     for (CNLabeledValue *v in c.emailAddresses) [emails addObject:@{@"label":v.label?:@"",@"value":v.value?:@""}];
     for (CNLabeledValue<CNPhoneNumber *> *v in c.phoneNumbers) [phones addObject:@{@"label":v.label?:@"",@"value":v.value.stringValue?:@""}];
-    return @{@"id":c.identifier,@"container_id":container,@"given_name":c.givenName,@"family_name":c.familyName,
-             @"organization":c.organizationName,@"emails":emails,@"phones":phones};
+    NSMutableDictionary *result=[@{@"id":c.identifier,@"container_id":container,@"given_name":c.givenName,@"family_name":c.familyName,
+             @"organization":c.organizationName,@"emails":emails,@"phones":phones} mutableCopy];
+    if ([c isKeyAvailable:CNContactImageDataKey]) result[@"photo"]=PhotoRevision(c);
+    return result;
+}
+static BOOL ContactMatches(NSDictionary *row, NSString *query) {
+    if (!query.length) return YES;
+    NSString *name=[NSString stringWithFormat:@"%@ %@ %@",row[@"given_name"],row[@"family_name"],row[@"organization"]];
+    if ([name rangeOfString:query options:NSCaseInsensitiveSearch].location!=NSNotFound) return YES;
+    for (NSString *key in @[@"emails",@"phones"]) {
+        for (NSDictionary *entry in row[key]) {
+            if ([entry[@"value"] rangeOfString:query options:NSCaseInsensitiveSearch].location!=NSNotFound ||
+                [entry[@"label"] rangeOfString:query options:NSCaseInsensitiveSearch].location!=NSNotFound) return YES;
+        }
+    }
+    return NO;
 }
 static NSDictionary *ApplyContactFields(NSDictionary *q, CNMutableContact *edited, NSString *targetContainer) {
     NSDictionary *fields=q[@"fields"]?:@{};
     NSString *op=q[@"operation"];
-        NSSet *keys=[NSSet setWithArray:@[@"given_name",@"family_name",@"organization",@"emails",@"phones"]];
+        NSSet *keys=[NSSet setWithArray:@[@"given_name",@"family_name",@"organization",@"emails",@"phones",@"photo"]];
         NSDictionary *patch=q[@"member_patch"];
         if ([op isEqual:@"update"]) {
             NSDictionary *before=q[@"expected"], *now=Contact(edited,targetContainer);
@@ -65,6 +102,15 @@ static NSDictionary *ApplyContactFields(NSDictionary *q, CNMutableContact *edite
         }
         for (NSString *key in fields) if (![keys containsObject:key]) return Fail(@"unsupported_field");
         for (NSString *key in @[@"given_name",@"family_name",@"organization"]) if (fields[key] && (![fields[key] isKindOfClass:NSString.class] || [fields[key] length]>1000)) return Fail(@"invalid_field");
+        if (fields[@"photo"]) {
+            NSString *encoded=fields[@"photo"];
+            if (![encoded isKindOfClass:NSString.class]) return Fail(@"invalid_photo");
+            NSData *data=[encoded hasPrefix:@"icon:"] ? IconPhoto([encoded substringFromIndex:5])
+                : [[NSData alloc] initWithBase64EncodedString:encoded options:0];
+            NSBitmapImageRep *bitmap=data.length?[NSBitmapImageRep imageRepWithData:data]:nil;
+            if (!bitmap || bitmap.pixelsWide<1 || bitmap.pixelsHigh<1) return Fail(@"invalid_photo");
+            edited.imageData=data;
+        }
         if (fields[@"given_name"]) edited.givenName=fields[@"given_name"];
         if (fields[@"family_name"]) edited.familyName=fields[@"family_name"];
         if (fields[@"organization"]) edited.organizationName=fields[@"organization"];
@@ -112,7 +158,7 @@ static NSDictionary *Contacts(NSDictionary *q) {
             __block BOOL tooMany=NO;
             BOOL ok=[store enumerateContactsWithFetchRequest:fetch error:&error usingBlock:^(CNContact *c, BOOL *stop) {
                 NSDictionary *row=Contact(c,identifier);
-                if ([op isEqual:@"list"] && (query.length==0 || [[NSString stringWithFormat:@"%@ %@ %@ %@ %@",c.givenName,c.familyName,c.organizationName,row[@"emails"],row[@"phones"]] rangeOfString:query options:NSCaseInsensitiveSearch].location!=NSNotFound)) [rows addObject:row];
+                if ([op isEqual:@"list"] && ContactMatches(row,query)) [rows addObject:row];
                 else if (![op isEqual:@"list"] && [c.identifier isEqual:q[@"id"]]) [rows addObject:row];
                 if (rows.count>1000) {tooMany=YES;*stop=YES;}
             }];
@@ -123,7 +169,7 @@ static NSDictionary *Contacts(NSDictionary *q) {
         if (rows.count!=1) return Fail(rows.count?@"ambiguous_item":@"item_not_found");
         targetContainer=rows[0][@"container_id"];
         // Fetch the exact non-unified record again for mutation; never merge linked cards.
-        CNContactFetchRequest *fetch=[[CNContactFetchRequest alloc] initWithKeysToFetch:ContactKeys()];
+        CNContactFetchRequest *fetch=[[CNContactFetchRequest alloc] initWithKeysToFetch:[ContactKeys() arrayByAddingObject:CNContactImageDataKey]];
         fetch.unifyResults=NO;fetch.predicate=[CNContact predicateForContactsInContainerWithIdentifier:targetContainer];
         __block CNContact *found=nil;
         if (![store enumerateContactsWithFetchRequest:fetch error:&error usingBlock:^(CNContact *c,BOOL *stop){if ([c.identifier isEqual:q[@"id"]]) {found=c;*stop=YES;}}]) return Fail(@"contacts_read_failed");

@@ -1347,6 +1347,8 @@ def classify_cli(arguments: list[str]) -> str:
         return "EX"
     if arguments[:2] == ["doctor", "memory"]:
         return "SH"  # Model publication has its own lock and the runtime must stay in place.
+    if arguments[:2] == ["doctor", "panel"]:
+        return "SH" if arguments[2:3] == ["status"] else "EX"
     if command == "doctor" and arguments[1:2] in (["route"], ["repair"], ["add-host"], ["relay"]):
         return "EX"          # these change the route, start sessions or install a host; status only reads
     if command == "doctor" and len(arguments) > 1 and not arguments[1].startswith("--") and arguments[1] not in ("status", "overview"):

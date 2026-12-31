@@ -1,6 +1,6 @@
 # ZeroSpace for macOS
 
-ZeroSpace connects Codex on your Mac to local tools and messaging. R292 is the current installer for Apple Silicon. Its minimum target is macOS 14.
+ZeroSpace connects Codex on your Mac to local tools and messaging. R293 is the current installer for Apple Silicon. Its minimum target is macOS 14.
 
 ## Install
 
@@ -76,6 +76,15 @@ Open `~/Applications/ZeroSpace Panel.app` or run `"$HOME/Library/Application Sup
 - The panel receives live updates from ZeroSpace Data while the window is open. It preserves filters and expanded rows as records change and reconnects after an interruption.
 - If the panel is moved or removed, other ZeroSpace services can still start. Reinstalling the same release can restore a missing panel without replacing an unrelated app at its destination.
 
+### R293 · Panel updates, permissions and model selection
+
+- Doctor can check the running Panel version, close the window and restart the Panel. Updates wait for a confirmed exit and verify the replacement when reopening a previously open Panel.
+- The Panel separates six Mac permissions from Messages access. Denied permissions have their own count, and service failures remain visible.
+- Task Status and Routing use the model IDs and reasoning levels available when opening a conversation. Copilot Auto leaves reasoning to the provider.
+- OpenAI quota readings recover each window independently. Gemini weekly usage is shared across Data and Intelligence. Task coordinates refreshes with other readers.
+- You can change Zero’s name and icon independently. Guided setup helps you choose an iMessage address and review the contact and its photo.
+- Routine replies stay with the Relay that submitted the request. Status checks can continue when a Codex server is slow to respond.
+
 ### R292 · Licenses and ZeroSpace Panel
 
 - ZeroSpace verifies licenses with a separately signed executable. Future license-only updates can keep the permissions app unchanged. The preproduction build does not enable live purchases.
@@ -136,7 +145,7 @@ You can give Zero a name and an optional emoji, or restore 🌑 Zero.
 
 If your Dot link predates the cloud relay, pair again. Existing cloud links remain active. Updating the onboarding text does not rewrite an existing Dot automation. Only forward requests the user has authorized. The new automation trusts original requests from ZeroSpace conversations for the specific action requested.
 
-Run the same installation commands to update to R292. This release replaces the permissions app once to separate it from license verification. macOS may ask you to grant permissions again. The launcher runs the verified R292 installer with explicit host replacement. Let it finish before closing Terminal. Check the update receipt with the following command.
+To update from R292, run the same installation commands. The launcher asks Doctor to schedule the update and keeps the existing permissions app. If the older Panel cannot close automatically, quit it normally and retry after checking the update receipt. Older installations that still use the integrated license host need a separate permissions app migration. Check the update receipt with the following command.
 
 ```sh
 "$HOME/Library/Application Support/ZeroSpace/bin/zerospace" doctor update --json

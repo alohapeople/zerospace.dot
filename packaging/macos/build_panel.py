@@ -94,7 +94,7 @@ def build(cache):
             CFBundleName=config["productName"], CFBundleExecutable="zerospace-panel",
             CFBundlePackageType="APPL", CFBundleVersion=config["version"],
             CFBundleShortVersionString=config["version"], CFBundleIconFile="AppIcon.icns",
-            NSHighResolutionCapable=True)))
+            NSHighResolutionCapable=True, ZeroSpacePanelControl="fifo-v1")))
         subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", str(app)], check=True)
         subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "--deep", str(app)], check=True)
         archive = work/"panel.tar.gz"

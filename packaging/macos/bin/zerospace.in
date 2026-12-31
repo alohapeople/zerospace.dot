@@ -45,7 +45,7 @@ case "${1:-}" in
         ;;
     doctor)
         case "${2:-}" in
-            ""|--json)
+            ""|--json|panel)
                 exec "$R/toolchain/python/bin/python3.13" -B -X pycache_prefix=/dev/null -I -s -E "$R/app/zerospace_installer.pyz" cli --root-internal "$R" "$@"
                 ;;
         esac

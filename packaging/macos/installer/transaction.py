@@ -1649,10 +1649,17 @@ class Transaction:
             except FileExistsError:
                 fail("RESIDUE_CONFLICT", component="skill", phase="transaction", detail=f"skill_conflict:{source.name}")
         elif removal_row is None and panel.NAME in (source.name, destination.name):
+            moving_panel = self._uses_retained_recovery() and source == panel.destination(self.root)
+            if moving_panel:
+                panel.require_idle(source)
             try:
                 publish_missing(source, destination)
             except FileExistsError:
                 fail("RESIDUE_CONFLICT", component="panel", phase="transaction")
+            if moving_panel:
+                # A launch can race the last check. Look up the same executable
+                # by inode under its backup name before publishing any new tree.
+                panel.require_idle(destination, moved=True)
         elif removal_row is None:
             os.replace(source, destination)
         else:
@@ -2063,10 +2070,13 @@ class Transaction:
         if durable:
             from .update_recovery import load, save
             state = load(self.root)
+            resumed_panel = panel.resume_after_update(self.root, self.transaction_id, state)
             if state.get("a") == self.transaction_id and state.get("obligation") == "resume_a":
                 rolled_back = "ROLLED_BACK" in self.payload["completed_steps"]
                 state.update(phase="closed" if rolled_back else "finalizing", obligation="none" if rolled_back else "finalize",
                              result="restored" if rolled_back else None)
+                save(self.root, state)
+            elif resumed_panel:
                 save(self.root, state)
         # Persist the remaining work before retiring the only native recovery
         # record. A crash after unlink must never leave resume_a without A.
@@ -2143,6 +2153,9 @@ class Transaction:
 
     def _install_files(self, staged: Path, external_files, finalize_app) -> None:
         """The existing intents/moves, shared by legacy and native ordering."""
+        if self._uses_retained_recovery() and any(
+                source is not None and destination.name == panel.NAME for source, destination in external_files):
+            panel.pause_for_update(self.root, self.transaction_id, self.payload["previous_pair"])
         for index, (source, destination) in enumerate(external_files):
             retired = None
             if destination.name in skills.KNOWN_NAMES:
