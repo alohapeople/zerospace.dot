@@ -1026,6 +1026,10 @@ def _channel_job_pids(test_mode, running_jobs, timeout):
             for label, pid in (running_jobs(timeout) if running_jobs else {}).items()}
 
 
+def whatsapp_attention(admission):
+    return [record for record in (admission.get("direct_dispatch") or {}).values() if isinstance(record, dict) and (record.get("routing") or {}).get("target") != "dot" and not any(k.startswith("dot_") for k in record) and (record.get("status") == "attention_required" or record.get("attention_reason"))]
+
+
 def _status(
     root: Path,
     *,
@@ -1105,7 +1109,7 @@ def _status(
         "expires_at": session.get("expires_at") if session else None,
         **_relay_status(root),
     }
-    attention = [record for record in (admission.get("direct_dispatch") or {}).values() if isinstance(record, dict) and (record.get("routing") or {}).get("target") != "dot" and not any(k.startswith("dot_") for k in record) and (record.get("status") == "attention_required" or record.get("attention_reason"))]
+    attention = whatsapp_attention(admission)
     if attention:
         result["attention_count"] = len(attention)
         result["attention"] = [{"message_id": record.get("native_message_id"), "reason": record.get("attention_reason"),

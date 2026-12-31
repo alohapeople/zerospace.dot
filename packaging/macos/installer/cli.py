@@ -93,7 +93,14 @@ def _add_people_arguments(parser):
             child.add_argument("--person", required=True)
         if operation in {"add", "update"}:
             child.add_argument("--name")
+            for channel in ("whatsapp", "imessage", "mail"):
+                pair = lambda value, channel=channel: (channel, value)
+                child.add_argument("--" + channel, dest="link", type=pair, action="append", metavar="ADDRESS")
+                if operation == "update":
+                    child.add_argument("--remove-" + channel, dest="unlink", type=pair, action="append", metavar="ADDRESS")
+            child.add_argument("--grant", action="append", metavar="ROUTINE")
         if operation == "update":
+            child.add_argument("--withdraw", action="append", metavar="ROUTINE")
             child.add_argument("--primary", action="store_true")
         if operation in {"add", "link", "unlink"}:
             child.add_argument("--channel", choices=("imessage", "whatsapp", "mail"), required=operation != "add")
@@ -510,6 +517,17 @@ def _prepare_stage(manifest: Manifest, acquired: dict[str, Path], workspace: Pat
     toolchain.mkdir(mode=0o700)
     app_asset = manifest.asset(manifest.raw["application"]["asset"])
     extract_tar(acquired[app_asset.id], app, strip_components=1, max_entries=20_000, max_expanded=512 * 1024 * 1024)
+    if "license-runtime" in acquired:
+        from . import license_runtime
+        runtime = app / "libexec" / license_runtime.NAME
+        if runtime.parent.is_symlink() or runtime.is_symlink() or runtime.exists():
+            fail("preflight_failed", component="license-runtime", phase="stage")
+        shutil.copyfile(acquired["license-runtime"], runtime)
+        runtime.chmod(0o755)
+        if sha256_file(runtime) != manifest.asset("license-runtime").sha256:
+            fail("hash_mismatch", component="license-runtime", phase="stage")
+        _run(["/usr/bin/codesign", "--verify", "--strict", str(runtime)],
+             timeout=15, code="preflight_failed", component="license-runtime")
     if "memory-embedding-lock" in acquired:
         lock_path = app / "libexec/memory-embedding-lock.json"
         lock_path.parent.mkdir(mode=0o700, exist_ok=True)
@@ -728,7 +746,7 @@ def _preflight_staged(staged: Path, manifest: Manifest, acquired: dict[str, Path
                 node_lock["lockfileVersion"] == 3
                 and packages_node["node_modules/@whiskeysockets/baileys"]["version"] == "7.0.0-rc14"
                 and packages_node["node_modules/sharp"]["version"] == "0.35.5"
-                and packages_node["node_modules/ws"]["version"] == "8.23.1"
+                and packages_node["node_modules/ws"]["version"] == "8.23.4"
             )
         except (OSError, KeyError, TypeError, json.JSONDecodeError):
             valid_pins = False
@@ -1473,7 +1491,7 @@ def _metadata(manifest: Manifest, manifest_bytes: bytes, source: Path, root: Pat
     critical = []
     for relative in ("app/panel.sha256", "bin/zerospace", "toolchain/python/bin/python3.13", "toolchain/node/bin/node",
                      "toolchain/ffmpeg/bin/ffmpeg", "app/libexec/mail.js", "app/libexec/mail-compose.applescript", "app/libexec/local-notes.js",
-                     "app/libexec/zerospace-native-service", "app/libexec/zerospace-service", "app/libexec/zerospace-llama-server",
+                     "app/libexec/zerospace-native-service", "app/libexec/zerospace-license", "app/libexec/zerospace-service", "app/libexec/zerospace-llama-server",
                      (Path('app') / GATEWAY_EXECUTABLE).as_posix()):
         path = root / relative
         if path.is_file():
@@ -3001,8 +3019,9 @@ def run_gui_action(root: Path, arguments: list[str]) -> int:
     return code
 
 
-DOCTOR_OPERATIONS = ("status", "route", "repair", "add-host", "update", "models", "memory")
+DOCTOR_OPERATIONS = ("overview", "status", "route", "repair", "add-host", "update", "models", "memory")
 DOCTOR_HELP = {
+    "overview": "Show the same read-only service report as the Panel Status tab.",
     "status": "Show a read-only report of the Codex connection and shared reader.",
     "repair": ("Recover the Codex connection and shared reader. This may start an enabled but stopped "
                "iMessage channel. Explicitly disabled channels stay disabled. Check codex, reader and "
@@ -3397,7 +3416,7 @@ def _run_cli(argv: list[str], *, chat_send: bool = False) -> int:
             fail("USAGE", component="channel", phase="parse", detail="channel commands require --json")
         fields = {key: getattr(args, key, None) for key in
                   ("people_operation", "authorization", "person", "name", "role", "channel", "identity", "account", "query", "primary",
-                   "routine", "channels", "enabled")}
+                   "routine", "channels", "enabled", "link", "unlink", "grant", "withdraw")}
         if args.people_operation == "set-input":
             fields["enabled"] = args.enabled == "yes"
         outcome = channel_admin.installed_imessage_control(root, "access-people", overrides={

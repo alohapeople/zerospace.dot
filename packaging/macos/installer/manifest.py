@@ -267,6 +267,14 @@ def load_and_validate_manifest(data: bytes) -> Manifest:
                     or name == "native-host-source" and host.sha256 != expected[0]
                     or not host.required or host.compression != "tar.gz" or host.architecture != "arm64"):
                 fail("manifest_invalid", component=name, phase="manifest", detail="unapproved native host")
+    if "license-runtime" in ids or iteration >= 292:
+        from . import license_runtime as tool
+        runtime = next((a for a in assets if a.id == "license-runtime"), None)
+        if (runtime is None or not runtime.required or not runtime.executable or runtime.compression != "none"
+                or runtime.architecture != "arm64" or runtime.source_kind != "release-relative"
+                or runtime.source_value != tool.NAME or runtime.destination != "app/libexec/" + tool.NAME
+                or (runtime.sha256, runtime.size) not in (tool.PRODUCTION, tool.TRIAL)):
+            fail("manifest_invalid", component="license-runtime", phase="manifest", detail="unapproved license tool")
     references = {
         root[name]["asset"] for name in ("bootstrap", "installer", "application", "python", "node", "ffmpeg")
     }

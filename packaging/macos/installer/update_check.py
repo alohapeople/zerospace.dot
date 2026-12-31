@@ -152,7 +152,7 @@ def _package_checksums(assets):
 
 
 def _public_counterpart(root, current, announced):
-    """Prove the two approved host substitutions account for the entire difference.
+    """Prove the pinned verifier (or legacy host pair) accounts for the entire difference.
 
     Only the fixed public channel may use this diagnostic. Never use the
     computed digest as a pin or infer equivalence from a shared release ID.
@@ -164,8 +164,9 @@ def _public_counterpart(root, current, announced):
         return False
     try:
         receipt = host.validate_native_receipt(root, full=True)
-        if (receipt["host_tree_sha256"] != host.TRIAL_HOST_TREE
-                or receipt["host_source_sha256"] != host.TRIAL_HOST_SOURCE
+        separate = any(row["id"] == "license-runtime" for row in current["release_assets"])
+        if (receipt["host_tree_sha256"] != (host.MINIMAL_HOST_TREE if separate else host.TRIAL_HOST_TREE)
+                or receipt["host_source_sha256"] != (host.MINIMAL_HOST_SOURCE if separate else host.TRIAL_HOST_SOURCE)
                 or receipt["host_version"] != host.MINIMAL_HOST_VERSION
                 or current["source"] != {"transport": "local-directory", "base": receipt["source_directory"]}):
             return False
@@ -186,16 +187,24 @@ def _public_counterpart(root, current, announced):
         sums = assets["sha256sums"]
         if (sums["size"], sums["sha256"]) != _package_checksums(assets.values()):
             return False
-        # Sizes are properties of the pinned host archives, independent of the product release.
-        for key, private_hash, private_size, public_hash, public_size in (
-            ("native-host-bundle", host.TRIAL_HOST_ARCHIVE, 239783, host.MINIMAL_HOST_ARCHIVE, 237217),
-            ("native-host-source", host.TRIAL_HOST_SOURCE, 174711, host.MINIMAL_HOST_SOURCE, 174617),
-        ):
-            row = assets[key]
-            if (row["source"] != {"kind": "release-relative", "path": f"zerospace-{key}.tar.gz"}
-                    or (row["sha256"], row["size"]) != (private_hash, private_size)):
+        if separate:
+            from . import license_runtime as tool
+            row = assets["license-runtime"]
+            if (row["source"] != {"kind": "release-relative", "path": tool.NAME}
+                    or (row["sha256"], row["size"]) != tool.TRIAL):
                 return False
-            row.update(sha256=public_hash, size=public_size)
+            row["sha256"], row["size"] = tool.PRODUCTION
+        else:
+            # R291 and earlier had separate permission hosts.
+            for key, private_hash, private_size, public_hash, public_size in (
+                ("native-host-bundle", host.TRIAL_HOST_ARCHIVE, 239783, host.R291_HOST_ARCHIVE, 237217),
+                ("native-host-source", host.TRIAL_HOST_SOURCE, 174711, host.R291_HOST_SOURCE, 174617),
+            ):
+                row = assets[key]
+                if (row["source"] != {"kind": "release-relative", "path": f"zerospace-{key}.tar.gz"}
+                        or (row["sha256"], row["size"]) != (private_hash, private_size)):
+                    return False
+                row.update(sha256=public_hash, size=public_size)
         sums["size"], sums["sha256"] = _package_checksums(assets.values())
         public = {**manifest.raw, "assets": list(assets.values())}
         return hashlib.sha256(canonical_json(public)).hexdigest() == announced["manifest_sha256"]

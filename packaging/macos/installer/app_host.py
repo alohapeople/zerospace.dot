@@ -55,15 +55,20 @@ OUTPUT_CLOSURE_FIELDS = {"observer_identity", "boot_id", "wait_observed", "exit_
 MINIMAL_HOST_VERSION = "1.0.3"
 SUPPORTED_HOST_VERSIONS = ("1.0.0", "1.0.1", "1.0.2", MINIMAL_HOST_VERSION)
 APPROVED_HOST_TREE = "6bb3a44eb6f8d173dde6ab0dd3a1b47dcf81f5b7307e526bfcf595ac5dd9931b"
-MINIMAL_HOST_ARCHIVE = "8d00f6ace323871abb05528e6dfbaea97878a4706760b63b8e8470957ea1272a"
-MINIMAL_HOST_SOURCE = "568cb0ebf982ce6aeeb6f3836c39f202dbbe4f893312ea55432c7643dd101d84"
-MINIMAL_HOST_TREE = "2861b4588255eac1bb999fa6240b4cd71bb4c29ba4dcd05fa3d766308fd2aff3"
+MINIMAL_HOST_ARCHIVE = "d16683510da48c4764a58b7f039401ea2e50818edef4f02f0439ef88c57736f9"
+MINIMAL_HOST_SOURCE = "d06907658dede9b8d55fb18d90d6f85c856a54eaafbe44596982356e8a581bae"
+MINIMAL_HOST_TREE = "64dcb5fc8aaf86f22e606d1f7742314328f89e961c2db798475396993287c9ea"
+# Keep the signed R291 inputs readable for migration and rollback.
+R291_HOST_ARCHIVE = "8d00f6ace323871abb05528e6dfbaea97878a4706760b63b8e8470957ea1272a"
+R291_HOST_SOURCE = "568cb0ebf982ce6aeeb6f3836c39f202dbbe4f893312ea55432c7643dd101d84"
+R291_HOST_TREE = "2861b4588255eac1bb999fa6240b4cd71bb4c29ba4dcd05fa3d766308fd2aff3"
 TRIAL_HOST_ARCHIVE = "780266433e23d9766934acb56c3c16484dbb5dd5f3c04c386ff266019aed11b2"
 TRIAL_HOST_SOURCE = "bfd10f8e6e3924adcd0c19e65e82297a0754b62bb7f474158ee3dc69553d045c"
 TRIAL_HOST_TREE = "9b38efe033de6b7b8a3862d36b129765dfbc2df58bee4759fa42af9c35059885"
 LEGACY_MINIMAL_HOST_SOURCE = "2df203a2b43cbdbbd850d47b0da8487b1cd27efb5657c8bc9c7dec63721cbf69"
 LEGACY_MINIMAL_HOST_TREE = "09c68f16cbe03d6eb54cde3ef134872a254ecc9e5f7a1213438564a55250baf4"
 APPROVED_HOST_ARCHIVES = {
+    R291_HOST_ARCHIVE: (R291_HOST_SOURCE, R291_HOST_TREE),
     MINIMAL_HOST_ARCHIVE: (MINIMAL_HOST_SOURCE, MINIMAL_HOST_TREE),
     TRIAL_HOST_ARCHIVE: (TRIAL_HOST_SOURCE, TRIAL_HOST_TREE),
     "e363b3861fe700ce80d6d1e35a5305c0b137a81a204b2167c57c49f0c0745f7d":
@@ -78,7 +83,7 @@ NATIVE_SOURCE_FILES = {
 MINIMAL_HOST_SOURCES = frozenset({
     "build_native.sh", "native/Info.plist.in", "native/main.m", "native/ZSRuntime.h", "native/ZSRuntime.m",
     "native/ZSPermission.h", "native/ZSPermission.m", "native/ZSServiceLaunch.h", "native/ZSServiceLaunch.m",
-    "native/AppIcon.icns", "native/ZSLicense.swift",
+    "native/AppIcon.icns",
 })
 
 
@@ -268,8 +273,10 @@ def materialize_native_app(manifest, source: Path, workspace: Path, *, test_mode
             names = {m.name.removeprefix("native-host-source/") for m in members}
             if asset.version == MINIMAL_HOST_VERSION:
                 inventory = MINIMAL_HOST_SOURCES
-                if asset.sha256 == LEGACY_MINIMAL_HOST_SOURCE:
-                    inventory = inventory - {"native/ZSLicense.swift"}
+                if asset.sha256 in {R291_HOST_SOURCE, TRIAL_HOST_SOURCE}:
+                    inventory = inventory | {"native/ZSLicense.swift"}
+                if asset.sha256 == TRIAL_HOST_SOURCE:
+                    inventory = inventory | {"native/ZSLicenseTrial.swift"}
             else:
                 inventory = NATIVE_SOURCE_FILES - {"native/mail.js"} if asset.version in {"1.0.0", "1.0.1"} else NATIVE_SOURCE_FILES
             if (len(members) != len(inventory) or names != inventory
@@ -293,7 +300,7 @@ def materialize_native_app(manifest, source: Path, workspace: Path, *, test_mode
         fail("HOST_PRODUCT_MISMATCH", component="native-host", phase="build")
     digest = tree_digest(bundle)
     expected_tree = {"1.0.2": APPROVED_HOST_TREE, MINIMAL_HOST_VERSION:
-                     LEGACY_MINIMAL_HOST_TREE if asset.sha256 == LEGACY_MINIMAL_HOST_SOURCE else MINIMAL_HOST_TREE}.get(asset.version)
+                     next((tree for source, tree in APPROVED_HOST_ARCHIVES.values() if source == asset.sha256), MINIMAL_HOST_TREE)}.get(asset.version)
     if expected_tree is not None and digest != expected_tree:
         fail("HOST_PRODUCT_MISMATCH", component="native-host", phase="build")
     return bundle, {"host_source_sha256": asset.sha256, "host_tree_sha256": digest, "host_version": asset.version}
@@ -1311,7 +1318,6 @@ def render_launcher(template: str, *, native: bool, bundle: Path | None = None, 
     permissions_host = (bundle or Path.home() / "Applications/ZeroSpace.app") / "Contents/MacOS/ZeroSpace"
     return template.replace("__ZEROSPACE_LAUNCH_PROFILE__", "native_wrapper_v1" if native else "legacy").replace(
         "__NATIVE_EXECUTABLE__", shlex.quote(str(executable))).replace(
-        "__LICENSE_EXECUTABLE__", shlex.quote(str(permissions_host))).replace(
         "__PANEL_BUNDLE__", shlex.quote(str(permissions_host.parents[2].with_name("ZeroSpace Panel.app"))))
 
 
@@ -1343,7 +1349,7 @@ def classify_cli(arguments: list[str]) -> str:
         return "SH"  # Model publication has its own lock and the runtime must stay in place.
     if command == "doctor" and arguments[1:2] in (["route"], ["repair"], ["add-host"], ["relay"]):
         return "EX"          # these change the route, start sessions or install a host; status only reads
-    if command == "doctor" and len(arguments) > 1 and not arguments[1].startswith("--") and arguments[1] != "status":
+    if command == "doctor" and len(arguments) > 1 and not arguments[1].startswith("--") and arguments[1] not in ("status", "overview"):
         return "USAGE"
     if command == "local-models":
         return "SH"  # Its registry has its own lock; the runtime must stay in place while it runs.
@@ -1474,9 +1480,15 @@ def verify_host_product_pair(root: Path, receipt: dict, *, metadata: dict | None
             return
         if sha256_file(root / "app/zerospace_installer.pyz") != digests["installer"]:
             raise ValueError()
-        for name in ("app", "bin", "toolchain"):
+        # Always verify every byte. Only the disjoint trees can be read concurrently.
+        from concurrent.futures import ThreadPoolExecutor
+
+        def matches(name):
             component = metadata["installed_components"][name]
-            if component["path"] != name or not matches_component_tree(root / name, name, component["sha256"]):
+            return component["path"] == name and matches_component_tree(root / name, name, component["sha256"])
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            if not all(pool.map(matches, ("app", "bin", "toolchain"))):
                 raise ValueError()
     except (OSError, ValueError, KeyError, TypeError):
         fail("HOST_PRODUCT_MISMATCH", component="native_app", phase="pair")

@@ -12,24 +12,26 @@ if [ "$(/usr/bin/uname -s)" != Darwin ] || [ "$(/usr/sbin/sysctl -n hw.optional.
 fi
 
 origin=https://github.com/alohapeople/zerospace.dot/releases/download
-archive_name=ZeroSpace-R291-macos-arm64.tar.gz
-archive_sha=228064ccc6ade77502ce0c24a8af6ab496a7d99ffdabd5ef3ff8722ea63f27d4
-manifest_sha=9147d86be6e2f3191df659e6adec92b41ac73b0a38f8be81f435ec1e3a0f0df1
+archive_name=ZeroSpace-R292-macos-arm64.tar.gz
+archive_sha=9eee439dff23490319af4aab7bf814d05479c6c1956eb9e0d70cba665eb3fd42
+manifest_sha=57217dc1b6883ffea982154cdc216a25c8b27a060d24f5798655f6dd6fb81114
 
 /bin/mkdir -p "$HOME/Downloads"
-work=$(/usr/bin/mktemp -d "$HOME/Downloads/ZeroSpace-R291.XXXXXX")
+work=$(/usr/bin/mktemp -d "$HOME/Downloads/ZeroSpace-R292.XXXXXX")
 cd "$work"
 /usr/bin/curl --fail --location --show-error --retry 2 --proto '=https' --proto-redir '=https' \
-    --output "$archive_name" "$origin/r291/$archive_name"
+    --output "$archive_name" "$origin/r292/$archive_name"
 printf '%s  %s\n' "$archive_sha" "$archive_name" | /usr/bin/shasum -a 256 -c -
 /usr/bin/tar -xzf "$archive_name"
 /bin/rm "$archive_name"
-printf '%s  %s\n' "$manifest_sha" R291/manifest.json | /usr/bin/shasum -a 256 -c -
-printf 'Verified release stored in %s/R291\n' "$work"
+printf '%s  %s\n' "$manifest_sha" R292/manifest.json | /usr/bin/shasum -a 256 -c -
+printf 'Verified release stored in %s/R292\n' "$work"
 product="$HOME/Library/Application Support/ZeroSpace"
 if [ -x "$product/bin/zerospace" ] && [ -f "$product/config/installed-release.json" ]; then
-    exec "$product/bin/zerospace" doctor update --apply --delay-seconds 15 --source "$work/R291" \
-        --expected-manifest-sha256 "$manifest_sha" --json
+    # R291 validates manifests against the old host identity. Use the verified
+    # target installer for this one-time transition to the shared permissions app.
+    exec /bin/sh "$work/R292/zerospace-bootstrap-1.1.0.sh" --source "$work/R292" \
+        --expected-manifest-sha256 "$manifest_sha" --replace-host-and-update
 fi
-exec /bin/sh "$work/R291/zerospace-bootstrap-1.1.0.sh" --source "$work/R291" \
+exec /bin/sh "$work/R292/zerospace-bootstrap-1.1.0.sh" --source "$work/R292" \
     --expected-manifest-sha256 "$manifest_sha" --gui

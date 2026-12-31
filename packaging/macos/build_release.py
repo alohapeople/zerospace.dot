@@ -225,7 +225,7 @@ def validate_node_closure(node_archive: Path, plugin_source: Path, rows: list[di
         raise SystemExit("npm audit failed")
     return {
         "schema_version": 1,
-        "package_lock_sha256": "59ad61b8c76b9c1c38453ca0fc7d54a88efa7428f1c33a041ee4cdc36e90ce49",
+        "package_lock_sha256": "afe100a99a0ddaba7f40fff63735c5d508f610695f909a4862a7523fa57f1425",
         "npm_version": "11.19.0",
         "audit_level": "low",
         "vulnerabilities": counts,
@@ -362,7 +362,7 @@ def make_zipapp(repo: Path, output: Path) -> None:
             archive.writestr(info, entries[name], compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
 
 
-HOST_RELEASE_COMMIT = "652506608b527756e77f64907f3a4f328f321704"
+HOST_RELEASE_COMMIT = "ff5b6470c62c3af985bc516994f8b98f5371d40d"
 PROTECTED_HOST_PATHS = ["packaging/macos/native", "packaging/macos/build_native.sh"]
 
 
@@ -400,13 +400,13 @@ def changed_host_inputs(repo, release=None):
 NATIVE_SOURCE_FILES = frozenset({
     "build_native.sh", "native/Info.plist.in", "native/main.m", "native/ZSRuntime.h", "native/ZSRuntime.m",
     "native/ZSPermission.h", "native/ZSPermission.m", "native/ZSServiceLaunch.h", "native/ZSServiceLaunch.m",
-    "native/AppIcon.icns", "native/ZSLicense.swift",
+    "native/AppIcon.icns",
 })
 
 
 def write_native_source_archive(repo: Path, output: Path, *, license_trial: bool = False) -> str:
     """Write the fixed source inventory for either a local fixture or release validation."""
-    inventory = NATIVE_SOURCE_FILES | {"native/ZSLicenseTrial.swift"} if license_trial else NATIVE_SOURCE_FILES
+    inventory = NATIVE_SOURCE_FILES
     if sum((repo / "packaging/macos" / name).stat().st_size for name in inventory) > 8 * 1024 * 1024:
         raise SystemExit("native source expanded size exceeds limit")
     with output.open("xb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", mtime=0, filename="") as compressed:
@@ -432,9 +432,9 @@ def build_native_source_archive(repo: Path, output: Path, *, license_trial: bool
     """Require the independently reviewed host source before release packaging."""
     if changed_host_inputs(repo):
         raise SystemExit("Release would replace the stable macOS permission host")
-    from installer.app_host import MINIMAL_HOST_SOURCE, TRIAL_HOST_SOURCE
+    from installer.app_host import MINIMAL_HOST_SOURCE
     version = write_native_source_archive(repo, output, license_trial=license_trial)
-    if sha256(output) != (TRIAL_HOST_SOURCE if license_trial else MINIMAL_HOST_SOURCE):
+    if sha256(output) != MINIMAL_HOST_SOURCE:
         raise SystemExit("Release would replace the stable macOS permission host source archive")
     return version
 
@@ -857,8 +857,8 @@ def build(args: argparse.Namespace) -> None:
     release_markers(repo, args.release_iteration, revision=head)
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", args.zerospace_version):
         raise SystemExit("zerospace version invalid")
-    verify(repo / "plugins/whatsapp_baileys/package-lock.json", 58_266, "59ad61b8c76b9c1c38453ca0fc7d54a88efa7428f1c33a041ee4cdc36e90ce49")
-    verify(repo / "plugins/whatsapp_baileys/package.json", 384, "0f2f87eaac133a18e0e9b0419700e8e7522b25f725b113945a7acd82c9c7bd77")
+    verify(repo / "plugins/whatsapp_baileys/package-lock.json", 58_266, "afe100a99a0ddaba7f40fff63735c5d508f610695f909a4862a7523fa57f1425")
+    verify(repo / "plugins/whatsapp_baileys/package.json", 384, "81809b292c312f1e68e0ac1e36a50207f3e5dbb1b04686454c458d8f62e0c75e")
     local_engine = engine_archive(repo, cache)
     sys.path.insert(0, str(repo / "packaging/macos"))
     import build_panel
@@ -906,21 +906,26 @@ def build(args: argparse.Namespace) -> None:
         license_trial = getattr(args, "license_trial", False)
         host_version = build_native_source_archive(repo, native_source, license_trial=license_trial)
         signed_host = output / "zerospace-native-host-bundle.tar.gz"
-        shipped_host = "zerospace-native-host-trial-bundle.tar.gz" if license_trial else signed_host.name
-        shutil.copyfile(repo / "packaging/macos/release" / shipped_host, signed_host)
+        shutil.copyfile(repo / "packaging/macos/release" / signed_host.name, signed_host)
         verify_permission_host(signed_host, work / "permission-host")
+        from installer import license_runtime
+        verifier = output / license_runtime.NAME
+        mode = "--trial" if license_trial else "--production"
+        subprocess.run(["/bin/sh", str(repo / "packaging/macos/license/build.sh"), mode, str(verifier)], check=True)
+        if (sha256(verifier), verifier.stat().st_size) != (license_runtime.TRIAL if license_trial else license_runtime.PRODUCTION):
+            raise SystemExit("Signed license tool differs from the reviewed build")
         lock = output / "python-runtime-lock-v1.json"
         shutil.copyfile(repo / "packaging/macos/release/python-runtime-lock.json", lock)
-        package_lock = output / "whatsapp-baileys-package-lock-59ad61b8c76b.json"
+        package_lock = output / "whatsapp-baileys-package-lock-afe100a99a0d.json"
         shutil.copyfile(repo / "plugins/whatsapp_baileys/package-lock.json", package_lock)
-        audit = output / "node-audit-59ad61b8c76b.json"
+        audit = output / "node-audit-afe100a99a0d.json"
         copy_verified(cache / PYTHON_NAME, output / PYTHON_NAME, PYTHON_SIZE, PYTHON_SHA)
         copy_verified(cache / NODE_NAME, output / NODE_NAME, NODE_SIZE, NODE_SHA)
         inventory = output / "node-package-assets-v1.json"
         npm_rows = whatsapp_packages(json.loads(package_lock.read_bytes()), cache / "npm")
         gateway_lock = json.loads((repo / "packaging/model-gateway/package-lock.json").read_bytes())
         node_notices = npm_notices(npm_rows, gateway_lock, bundled)
-        inventory.write_bytes(canonical({"schema_version": 1, "package_lock_sha256": "59ad61b8c76b9c1c38453ca0fc7d54a88efa7428f1c33a041ee4cdc36e90ce49", "npm_version": "11.19.0", "packages": npm_rows}))
+        inventory.write_bytes(canonical({"schema_version": 1, "package_lock_sha256": "afe100a99a0ddaba7f40fff63735c5d508f610695f909a4862a7523fa57f1425", "npm_version": "11.19.0", "packages": npm_rows}))
         audit.write_bytes(canonical(validate_node_closure(output / NODE_NAME, repo / "plugins/whatsapp_baileys", npm_rows, cache, work)))
         notices = output / f"THIRD_PARTY_NOTICES-{args.zerospace_version}.txt"
         for name in ("pip-26.2.1-py3-none-any.whl", "setuptools-84.0.0-py3-none-any.whl"):
@@ -947,6 +952,8 @@ def build(args: argparse.Namespace) -> None:
         assets.append(asset("installer", installer, "1.1.0", "app/zerospace_installer.pyz", "zipapp", "any", "first-party", redistribution="first-party"))
         assets.append(asset("native-host-bundle", signed_host, host_version, "staging/native-host", "tar.gz", "arm64", "first-party", redistribution="first-party"))
         assets.append(asset("native-host-source", native_source, host_version, "staging/native-source", "tar.gz", "arm64", "first-party", redistribution="first-party"))
+        assets.append(asset("license-runtime", verifier, args.zerospace_version, "app/libexec/zerospace-license",
+                            "none", "arm64", "first-party", redistribution="first-party", executable=True))
         assets.append(asset("application", app_tar, args.zerospace_version, "app/", "tar.gz", "arm64", "first-party", redistribution="first-party"))
         memory_lock = output / "memory-embedding-lock.json"
         shutil.copyfile(repo / "packaging/macos/release" / memory_lock.name, memory_lock)

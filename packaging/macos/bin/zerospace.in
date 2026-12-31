@@ -3,7 +3,7 @@ set -eu
 R=${ZEROSPACE_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)}
 if [ "${1:-}" = license ]; then
     shift
-    exec __LICENSE_EXECUTABLE__ --license-runtime "$@"
+    exec "$R/app/libexec/zerospace-license" --license-runtime "$@"
 fi
 # This external integration does not change the stable permissions host.
 if [ "${1:-}" = model-gateway ] || { [ "${1:-}" = doctor ] && { [ "${2:-}" = update ] || [ "${2:-}" = models ] || [ "${2:-}" = memory ]; }; }; then
@@ -28,11 +28,16 @@ fi
 case "${1:-}" in
     panel)
         shift
-        if [ "$#" -ne 0 ]; then
-            [ "$#" -eq 2 ] && [ "$1" = --language ] && [ -n "$2" ] ||
-                { echo "Usage: zerospace panel [--language LOCALE]" >&2; exit 2; }
-            set -- --args --language "$2"
-        fi
+        [ "$#" -eq 0 ] || set -- --args "$@"
+        i=2
+        while [ "$i" -le "$#" ]; do
+            eval "option=\${$i}; value=\${$((i + 1)):-}"
+            case "$option:$value" in
+                --language:?*|--view:home|--view:tasks|--view:routines|--view:todos|--view:users|--view:models|--view:memory|--view:status) ;;
+                *) echo "Usage: zerospace panel [--language LOCALE] [--view home|tasks|routines|todos|users|models|memory|status]" >&2; exit 2 ;;
+            esac
+            i=$((i + 2))
+        done
         exec /usr/bin/open __PANEL_BUNDLE__ "$@"
         ;;
     status|check|update|uninstall|dot-link|local-models)

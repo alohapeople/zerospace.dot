@@ -6,13 +6,9 @@
 #include <unistd.h>
 #include <string.h>
 
-extern int ZSLicenseMain(int argc, const char *argv[]);
-
-
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         umask(0077);
-        if (argc >= 2 && strcmp(argv[1], "--license-runtime") == 0) return ZSLicenseMain(argc, argv);
 
         if (argc != 3) return 2;
         NSString *flag = [NSString stringWithUTF8String:argv[1]];
