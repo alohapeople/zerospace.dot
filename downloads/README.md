@@ -1,17 +1,17 @@
 # Downloads
 
-### R294 for Apple Silicon · preproduction
+### R295 for Apple Silicon · preproduction
 
-Use the [guided installation](../README.md#install) or download the [release archive](https://github.com/alohapeople/zerospace.dot/releases/download/r294/ZeroSpace-R294-macos-arm64.tar.gz). The archive is about 354 MiB. Its SHA-256 digest is:
+Use the [guided installation](../README.md#install) or download the [release archive](https://github.com/alohapeople/zerospace.dot/releases/download/r295/ZeroSpace-R295-macos-arm64.tar.gz). The archive is about 354 MiB. Its SHA-256 digest is:
 
 ```text
-766572c08d11c55824bc5d79034738dc92c68707f58485e58d64bc45b793633e
+7e4192f9446eec29cb90f79ceab30e36bd57826efeba27eaec3c994667aa0b73
 ```
 
-For updates, follow the [R294 update procedure](../README.md#update). For a first installation only, verify the archive, extract it and run this command from the extracted `R294` directory:
+For updates, follow the [R295 update procedure](../README.md#update). For a first installation only, verify the archive, extract it and run this command from the extracted `R295` directory:
 
 ```sh
-/bin/sh ./zerospace-bootstrap-1.1.0.sh --source "$PWD" --expected-manifest-sha256 eb30d551cdb90002fddbb6550ca792a69257bc18e8ee168c77cf37f86c55c25f --gui
+/bin/sh ./zerospace-bootstrap-1.1.0.sh --source "$PWD" --expected-manifest-sha256 ffaedb31930e0d86b5cc31b3b83046e94cd8055908e981de8f3b25447befa446 --gui
 ```
 
 ### Component downloads

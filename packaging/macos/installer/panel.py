@@ -128,7 +128,8 @@ def _mapped(target):
     result = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", "-u", str(os.getuid()),
                              "-d", "txt", "-t", str(target / EXE)],
                             capture_output=True, timeout=5)
-    if result.returncode == 1 and not result.stdout and not result.stderr and (target / EXE).is_file():
+    # lsof exits with 0 and no PID when other processes only read the file.
+    if result.returncode in (0, 1) and not result.stdout and not result.stderr and (target / EXE).is_file():
         return False
     if result.returncode == 0 and result.stdout:
         return True

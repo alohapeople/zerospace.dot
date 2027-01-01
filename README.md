@@ -1,6 +1,6 @@
 # ZeroSpace for macOS
 
-ZeroSpace connects Codex on your Mac to local tools and messaging. R294 is the current installer for Apple Silicon. Its minimum target is macOS 14.
+ZeroSpace connects Codex on your Mac to local tools and messaging. R295 is the current installer for Apple Silicon. Its minimum target is macOS 14.
 
 ## Install
 
@@ -75,6 +75,12 @@ Open `~/Applications/ZeroSpace Panel.app` or run `"$HOME/Library/Application Sup
 - The home view shows savings, hours and the hourly rate for the selected period. Explore Tasks, Routines, To-dos, Users and licenses, Models and Memory from the same window.
 - The panel receives live updates from ZeroSpace Data while the window is open. It preserves filters and expanded rows as records change and reconnects after an interruption.
 - If the panel is moved or removed, other ZeroSpace services can still start. Reinstalling the same release can restore a missing panel without replacing an unrelated app at its destination.
+
+### R295 · Panel updates, license checks and suspended licenses
+
+- Updates no longer stop when another process, such as Spotlight, is only reading the Panel. The Panel also reopens normally in that case.
+- Background automations check the license at most once per second while they wait for or receive an answer from the Relay. This lowers background activity on the Mac.
+- With a suspended license you can still close, document and annotate existing Tasks, finish open routine records, edit, pause or delete scheduled routines, and rename users. Creating Tasks, routines and users still requires an active license, and existing work waits for reactivation.
 
 ### R294 · Routine execution, status checks and quota reporting
 
@@ -154,7 +160,7 @@ You can give Zero a name and an optional emoji, or restore 🌑 Zero.
 
 If your Dot link predates the cloud relay, pair again. Existing cloud links remain active. Updating the onboarding text does not rewrite an existing Dot automation. Only forward requests the user has authorized. The new automation trusts original requests from ZeroSpace conversations for the specific action requested.
 
-To update from R292 or R293, run the same installation commands. The launcher asks Doctor to schedule the update and keeps the existing permissions app. If the older Panel cannot close automatically, quit it normally and retry after checking the update receipt. Older installations that still use the integrated license host need a separate permissions app migration. Check the update receipt with the following command.
+To update from R292, R293 or R294, run the same installation commands. The launcher asks Doctor to schedule the update and keeps the existing permissions app. If the older Panel cannot close automatically, quit it normally and retry after checking the update receipt. Older installations that still use the integrated license host need a separate permissions app migration. Check the update receipt with the following command.
 
 ```sh
 "$HOME/Library/Application Support/ZeroSpace/bin/zerospace" doctor update --json
