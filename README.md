@@ -1,6 +1,6 @@
 # ZeroSpace for macOS
 
-ZeroSpace connects Codex on your Mac to local tools and messaging. R295 is the current installer for Apple Silicon. Its minimum target is macOS 14.
+ZeroSpace connects Codex on your Mac to local tools and messaging. R296 is the current installer for Apple Silicon. Its minimum target is macOS 14.
 
 ## Install
 
@@ -75,6 +75,19 @@ Open `~/Applications/ZeroSpace Panel.app` or run `"$HOME/Library/Application Sup
 - The home view shows savings, hours and the hourly rate for the selected period. Explore Tasks, Routines, To-dos, Users and licenses, Models and Memory from the same window.
 - The panel receives live updates from ZeroSpace Data while the window is open. It preserves filters and expanded rows as records change and reconnects after an interruption.
 - If the panel is moved or removed, other ZeroSpace services can still start. Reinstalling the same release can restore a missing panel without replacing an unrelated app at its destination.
+
+### R296 · Shared Intelligence, quota readings and verified turns
+
+- Intelligence now follows one policy for OpenAI, Claude and Gemini models. The effort you choose in the selector is the minimum for work. ZeroSpace can raise it for demanding steps and return to your minimum. Exact assignments stay fixed.
+- Claude can change effort between tool calls within a turn. ZeroSpace sends each change once and Status shows it as pending until a later Claude reply confirms it.
+- Each conversation receives the effort levels of its selected model from the first turn. Opening a Task conversation checks that the chosen model and level are available.
+- OpenAI quota readings no longer stop at five seconds when macOS takes longer to verify the Codex app. Repeated readings reuse that verification while Codex stays unchanged, which lowers background work.
+- When a scheduled routine continues after your answer, Verify returns the turn that contains it, so the routine can record the correct entry. If the match is unclear, the turn stays empty.
+
+**Known limits**
+
+- Gemini can change effort only between safe requests. A change in the middle of a turn may have to wait for the next one.
+- These changes were tested in isolated environments. Checks with live Claude, Gemini and Codex sessions are still pending.
 
 ### R295 · Panel updates, license checks and suspended licenses
 
@@ -160,7 +173,7 @@ You can give Zero a name and an optional emoji, or restore 🌑 Zero.
 
 If your Dot link predates the cloud relay, pair again. Existing cloud links remain active. Updating the onboarding text does not rewrite an existing Dot automation. Only forward requests the user has authorized. The new automation trusts original requests from ZeroSpace conversations for the specific action requested.
 
-To update from R292, R293 or R294, run the same installation commands. The launcher asks Doctor to schedule the update and keeps the existing permissions app. If the older Panel cannot close automatically, quit it normally and retry after checking the update receipt. Older installations that still use the integrated license host need a separate permissions app migration. Check the update receipt with the following command.
+To update from R292, R293, R294 or R295, run the same installation commands. The launcher asks Doctor to schedule the update and keeps the existing permissions app. If the older Panel cannot close automatically, quit it normally and retry after checking the update receipt. Older installations that still use the integrated license host need a separate permissions app migration. Check the update receipt with the following command.
 
 ```sh
 "$HOME/Library/Application Support/ZeroSpace/bin/zerospace" doctor update --json

@@ -17,6 +17,7 @@ import stat
 import subprocess
 import sys
 import time
+from typing import NamedTuple
 
 MAX_ANCESTRY = 32
 PROC_PIDTBSDINFO = 3
@@ -30,19 +31,47 @@ FINAL_VALIDATION_SECONDS = 30
 SYSTEM_COMMAND_SECONDS = 5
 SYSTEM_OUTPUT_BYTES = 4 * 1024 * 1024
 PROFILE_DATABASE = re.compile(r'(?:state|logs)_[0-9]+\.sqlite')
-_verification_cache: ContextVar[tuple[dict, bool, bool] | None] = ContextVar("code_verification_scope", default=None)
+
+
+class _VerificationScope(NamedTuple):
+    cache: dict
+    check_resources: bool
+    send_timeouts: bool
+    quota_only: bool
+    previous: dict | None
+    verified: dict
+
+
+_verification_cache: ContextVar[_VerificationScope | None] = ContextVar("code_verification_scope", default=None)
+_quota_proofs: ContextVar[dict | None] = ContextVar("quota_reader_proofs", default=None)
 
 
 @contextmanager
-def verification_scope(*, check_resources: bool = False, send_timeouts: bool = False):
+def quota_reader_session():
+    """Keep signing proofs in one serial gateway child, never on disk or over IPC."""
+    token = _quota_proofs.set({})
+    try:
+        yield
+    finally:
+        _quota_proofs.reset(token)
+
+
+@contextmanager
+def verification_scope(*, check_resources: bool = False, send_timeouts: bool = False, quota_only: bool = False):
     """Deduplicate signatures within one opening or resource-checked operation.
 
     Only a send stops discovery when one system command outlives its closed
     output. A status query skips that candidate and tries the next server.
     """
-    token = _verification_cache.set(({}, check_resources, send_timeouts))
+    previous = _quota_proofs.get() if quota_only else None
+    scope = _VerificationScope({}, check_resources, send_timeouts, quota_only, previous, {})
+    token = _verification_cache.set(scope)
     try:
         yield
+        if previous is not None:
+            # Retire any processes no longer present on this discovery pass.
+            previous.clear()
+            previous.update(scope.verified)
     finally:
         _verification_cache.reset(token)
 
@@ -146,6 +175,7 @@ def _read_process(pid: int) -> ProcessIdentity:
 
 def _run_system_command(command: list[str], *, deadline: float) -> tuple[bytes, bytes]:
     timeout = _budget(deadline)
+    scope = _verification_cache.get()
     process = None
     selector = selectors.DefaultSelector()
     outputs = [bytearray(), bytearray()]
@@ -155,7 +185,10 @@ def _run_system_command(command: list[str], *, deadline: float) -> tuple[bytes, 
         for index, stream in enumerate((process.stdout, process.stderr)):
             os.set_blocking(stream.fileno(), False)
             selector.register(stream, selectors.EVENT_READ, index)
-        end = min(deadline, time.monotonic() + timeout)
+        # Initial or changed quota identities share the discovery deadline.
+        # Leave all other command and provider budgets unchanged.
+        signing = scope and scope.quota_only and command[0] == '/usr/bin/codesign'
+        end = deadline if signing else min(deadline, time.monotonic() + timeout)
         while selector.get_map():
             if time.monotonic() >= end:
                 raise ActiveAppError("discovery_timeout")
@@ -171,10 +204,9 @@ def _run_system_command(command: list[str], *, deadline: float) -> tuple[bytes, 
             raise ActiveAppError("app_identity_unverified")
         return bytes(outputs[0]), bytes(outputs[1])
     except subprocess.TimeoutExpired as exc:
-        scope = _verification_cache.get()
         # A child can outlive closed output pipes. Classify that deadline for
         # the scoped send without changing other clients' failure contracts.
-        raise ActiveAppError("discovery_timeout" if scope and scope[2] else "app_identity_unverified") from exc
+        raise ActiveAppError("discovery_timeout" if scope and scope.send_timeouts else "app_identity_unverified") from exc
     except OSError as exc:
         raise ActiveAppError("app_identity_unverified") from exc
     finally:
@@ -235,6 +267,46 @@ def _sealed_bundle_stamp(executable: Path, *, deadline: float) -> tuple | None:
         return None  # Fall back to the full signature check.
 
 
+def _thin_macho(path: Path) -> bool:
+    # A universal binary has a different CDHash per architecture. Keep the
+    # native-slice display and all-architectures verification for that case.
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        try:
+            return os.read(fd, 4) == b'\xcf\xfa\xed\xfe'  # MH_MAGIC_64, little endian
+        finally:
+            os.close(fd)
+    except OSError:
+        return False
+
+
+def _verify_code(path: Path, live_hash: str, *, quota_only: bool, deadline: float) -> None:
+    verify = ['/usr/bin/codesign', '--verify', '--strict']
+    if quota_only:
+        # Match the signed CLI identifier used by verified_codex_command.
+        # Its --version output is neither an identity proof nor quota data.
+        requirement = f'=anchor apple generic and certificate leaf[subject.OU] = "{EXPECTED_TEAM_ID}"'
+        if path.name == 'codex':
+            requirement += ' and identifier "codex"'
+        if _thin_macho(path):
+            requirement += f' and cdhash H"{live_hash}"'
+            _run_system_command([*verify, '-R', requirement, str(path)], deadline=deadline)
+            return
+        verify.extend(['-R', requirement])
+    _, stderr = _run_system_command(['/usr/bin/codesign', '-d', '--verbose=4', str(path)], deadline=deadline)
+    try:
+        lines = stderr.decode('utf-8', 'strict').splitlines()
+        hashes = [line[7:] for line in lines if line.startswith('CDHash=')]
+        teams = [line[15:] for line in lines if line.startswith('TeamIdentifier=')]
+        if len(hashes) != 1 or re.fullmatch('[0-9a-fA-F]{40}', hashes[0]) is None or teams != [EXPECTED_TEAM_ID]:
+            raise ValueError()
+    except (ValueError, UnicodeError) as exc:
+        raise ActiveAppError("app_identity_unverified") from exc
+    _run_system_command([*verify, str(path)], deadline=deadline)
+    if live_hash != hashes[0].lower():
+        raise ActiveAppError("runtime_changed")
+
+
 def _read_code_identity(process: ProcessIdentity, *, deadline: float) -> CodeIdentity:
     _budget(deadline)
     if _read_process(process.pid) != process:
@@ -245,7 +317,8 @@ def _read_code_identity(process: ProcessIdentity, *, deadline: float) -> CodeIde
         raise ActiveAppError("app_identity_unverified")
     before = _file_identity(process.executable)
     scope = _verification_cache.get()
-    cache, check_resources, _ = scope if scope is not None else (None, False, False)
+    cache = scope.cache if scope else None
+    check_resources = scope is not None and scope.check_resources
     resources = _sealed_bundle_stamp(process.executable, deadline=deadline) if check_resources else ()
     cache_key = (process.executable, before, resources)
     cached = cache.get(cache_key) if cache is not None and resources is not None else None
@@ -254,23 +327,25 @@ def _read_code_identity(process: ProcessIdentity, *, deadline: float) -> CodeIde
                 or _file_identity(process.executable) != before):
             raise ActiveAppError("runtime_changed")
         return cached
-    _, stderr = _run_system_command(['/usr/bin/codesign', '-d', '--verbose=4', str(process.executable)], deadline=deadline)
-    try:
-        lines = stderr.decode('utf-8', 'strict').splitlines()
-        hashes = [line[7:] for line in lines if line.startswith('CDHash=')]
-        teams = [line[15:] for line in lines if line.startswith('TeamIdentifier=')]
-        if len(hashes) != 1 or re.fullmatch('[0-9a-fA-F]{40}', hashes[0]) is None or teams != [EXPECTED_TEAM_ID]:
-            raise ValueError()
-    except (ValueError, UnicodeError) as exc:
-        raise ActiveAppError("app_identity_unverified") from exc
-    _run_system_command(['/usr/bin/codesign', '--verify', '--strict', str(process.executable)], deadline=deadline)
-    if live.raw.hex() != hashes[0].lower() or _file_identity(process.executable) != before or _read_process(process.pid) != process:
+    # The per-query cache above also serves the short-lived inspector. Only
+    # the original live processes can carry a proof into the next query.
+    resident = scope is not None and scope.previous is not None
+    if resident:
+        resources = _sealed_bundle_stamp(process.executable, deadline=deadline)
+    previous = scope.previous.get(process) if resident else None
+    if (previous is None or previous.file_identity != before or previous.cdhash != live.raw.hex()
+            or resources is None or previous.resource_witness != resources):
+        _verify_code(process.executable, live.raw.hex(), quota_only=scope is not None and scope.quota_only, deadline=deadline)
+        if (resources is not None and (check_resources or resident)
+                and resources != _sealed_bundle_stamp(process.executable, deadline=deadline)):
+            raise ActiveAppError("runtime_changed")
+    if _file_identity(process.executable) != before or _read_process(process.pid) != process:
         raise ActiveAppError("runtime_changed")
-    identity = CodeIdentity(hashes[0].lower(), teams[0], before,
-                            resource_witness=resources if check_resources else None)
-    if resources is not None and check_resources and resources != _sealed_bundle_stamp(process.executable, deadline=deadline):
-        raise ActiveAppError("runtime_changed")
-    if cache is not None and resources is not None:
+    identity = CodeIdentity(live.raw.hex(), EXPECTED_TEAM_ID, before,
+                            resource_witness=resources if check_resources or resident else None)
+    if resident and resources is not None:
+        scope.verified[process] = identity
+    if cache is not None and (resources is not None or resident):
         cache[cache_key] = identity
     return identity
 
@@ -466,7 +541,7 @@ def _verify_app_candidate(candidate: tuple[ProcessIdentity, ProcessIdentity, Pat
     except (ValueError, UnicodeError) as exc:
         raise ActiveAppError('app_identity_unverified') from exc
     scope = _verification_cache.get()
-    resource_checked = scope is not None and scope[1]
+    resource_checked = scope is not None and scope.check_resources
     app_proof = None
     if resource_checked:
         # A scoped send needs both first proofs. Overlap only these independent
@@ -493,6 +568,11 @@ def _verify_app_candidate(candidate: tuple[ProcessIdentity, ProcessIdentity, Pat
     if home != expected_home.resolve(strict=True):
         raise ActiveAppError('context_mismatch')
     value = home.stat()
+    if scope and scope.quota_only:
+        # resolve_channel_app revalidates the selected candidate immediately
+        # before the inspector. No intervening version process to recheck.
+        return ActiveAppContext(app, server, app_code, server_code, bundle, bundle_id,
+                                home, (value.st_dev, value.st_ino), '')
     # The server proof can finish before its peer. Refresh the live process and
     # sealed resources immediately before running its binary, independently of
     # the complete context revalidation after the version check.
