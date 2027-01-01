@@ -94,7 +94,8 @@ function run(argv) {
         var ready = !started && (!choosing || language.indexOfSelectedItem > 0);
         action.setEnabled(ready);
         action.setKeyEquivalent($(ready ? '\r' : ''));
-        action.setBezelColor(ready ? $.NSColor.systemBlueColor : null);
+        // JXA turns null into NSNull, which crashes the window on its next layout. $() is nil.
+        action.setBezelColor(ready ? $.NSColor.systemBlueColor : $());
     }
     ObjC.registerSubclass({name: 'ZSExternalInstallerActions', superclass: 'NSObject', methods: {
         'start:': {types: ['void', ['id']], implementation: function(sender) {

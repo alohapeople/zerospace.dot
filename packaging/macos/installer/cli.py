@@ -852,7 +852,7 @@ def _write_project_entrypoints(root: Path) -> None:
         'done\n'
         'SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd -P)\n'
         'Z=$(CDPATH= cd -- "$SELF_DIR/.." && pwd -P)\n'
-        'if [ -n "${ZEROSPACE_SIMULATOR:-}" ]; then\n'
+        'if [ -n "${ZEROSPACE_SIMULATOR:-}" ] || [ -f "$Z/state/simulator/${CODEX_THREAD_ID:-}.route" ]; then\n'
         '    "$Z/app/venv/bin/python" -B -X pycache_prefix=/dev/null -I -m zerospace_messaging.simulator_transport zerospace-task "$@" && exit 0 || code=$?\n'
         '    [ "$code" -eq 125 ] || exit "$code"\n'
         'fi\n'

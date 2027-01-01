@@ -40,9 +40,10 @@ def _runtime_cache_entry(entry: Path, tree: Path, component: str) -> bool:
             return False
         info = entry.lstat()
         return stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not (info.st_mode & 0o111)
-    relative = entry.relative_to(tree)
+    if component not in {"app", "toolchain"} or (entry.name != "__pycache__" and not entry.name.endswith(".pyc")):
+        return False
     prefix = ("venv", "lib", "python3.13", "site-packages") if component == "app" else ("python", "lib", "python3.13")
-    if component not in {"app", "toolchain"} or relative.parts[:len(prefix)] != prefix:
+    if not entry.is_relative_to(tree.joinpath(*prefix)):
         return False
     if entry.name == "__pycache__":
         return stat.S_ISDIR(entry.lstat().st_mode)
@@ -59,11 +60,14 @@ def tree_digest(path: Path, *, runtime_component: str | None = None) -> str:
     digest = hashlib.sha256()
     if not path.is_dir() or path.is_symlink():
         fail("path_invalid", component=path.name, phase="verify")
-    entries = [path, *sorted(path.rglob("*"), key=lambda item: os.fsencode(str(item.relative_to(path))))]
+    # Every entry starts with this same prefix. Comparing whole paths for each
+    # of thousands of files cost as much as reading them.
+    offset = len(str(path / "x")) - 1
+    entries = [path, *sorted(path.rglob("*"), key=lambda item: os.fsencode(str(item)[offset:]))]
     for entry in entries:
-        if runtime_component and entry != path and _runtime_cache_entry(entry, path, runtime_component):
+        if runtime_component and entry is not path and _runtime_cache_entry(entry, path, runtime_component):
             continue
-        relative = "." if entry == path else entry.relative_to(path).as_posix()
+        relative = "." if entry is path else str(entry)[offset:]
         info = entry.lstat()
         mode = f"0{stat.S_IMODE(info.st_mode):03o}"
         if stat.S_ISDIR(info.st_mode):

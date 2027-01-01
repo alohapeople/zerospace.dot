@@ -22,7 +22,8 @@ EXECUTABLE = BUNDLE / 'Contents/MacOS/Zerospace'
 BUNDLE_FILES = ('Contents/Info.plist', 'Contents/MacOS/Zerospace', 'Contents/Resources/AppIcon.icns',
                 'Contents/_CodeSignature/CodeResources')
 MAX_PLIST = 65536
-FORMS = ('native', 'python', 'python_old', 'python_first')
+NATIVE_FORMS = ('native', 'native_old')
+FORMS = (*NATIVE_FORMS, 'python', 'python_old', 'python_first')
 
 
 class RegistrationError(RuntimeError):
@@ -47,16 +48,21 @@ def spec(root, home, form):
     path = str(root / 'toolchain/node/bin') + ':/usr/bin:/bin:/usr/sbin:/sbin'
     arguments = [str(root / 'app/venv/bin/python'), '-B', '-X', 'pycache_prefix=/dev/null', '-I',
                  '-m', 'zerospace_models.service', '--root', str(root)]
-    if form == 'native':
+    native = form in NATIVE_FORMS
+    if native:
         arguments = [str(root / 'app' / EXECUTABLE)]
     elif form != 'python':
         arguments = arguments[:2] + arguments[4:]
     data = {'Label': LABEL, 'ProgramArguments': arguments,
-            'EnvironmentVariables': {'HOME': str(home), 'PATH': path} if form != 'native' else {},
-            'RunAtLoad': True, 'KeepAlive': {'SuccessfulExit': False}, 'ThrottleInterval': 10 if form == 'native' else 1,
+            'EnvironmentVariables': {} if native else {'HOME': str(home), 'PATH': path},
+            'RunAtLoad': True, 'KeepAlive': {'SuccessfulExit': False}, 'ThrottleInterval': 10 if native else 1,
             'WatchPaths': [str(root / 'state/native-app')],
             'StandardOutPath': str(root / 'logs/model-gateway.stdout.log'),
             'StandardErrorPath': str(root / 'logs/model-gateway.stderr.log')}
+    if form == 'native':
+        # Desktop turns and manual quota readers inherit this job's scheduling.
+        # Loopback HTTP cannot convey the caller's priority via XPC.
+        data['ProcessType'] = 'Interactive'
     if form in ('python', 'python_old'):
         data['AssociatedBundleIdentifiers'] = [LEGACY_BUNDLE_ID]
     return data
@@ -171,7 +177,7 @@ def stage_replacement(root, home, staged, path):
         # A rollback must be able to restore absence even if setup registers the
         # job for the first time after this update's commit.
         return (None, path) if candidate == 'native' else None
-    if prior == candidate or 'native' not in (prior, candidate):
+    if prior == candidate or (prior not in NATIVE_FORMS and candidate not in NATIVE_FORMS):
         return None
     runtime = root / 'state/model-gateway'
     try:

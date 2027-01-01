@@ -814,7 +814,13 @@ def release_markers(repo: Path, iteration: int, *, prepare=False, revision=None)
                 raise SystemExit(f"{name}: misplaced or duplicate instruction revision")
             if old_revision:
                 remainder = remainder[old_revision.end():]
-            stamped = stamped[:role_end] + newline + b"Instructions: R" + str(iteration).encode() + b".00" + remainder
+            instructions = f"R{iteration}.00".encode()
+            if role == "Routine Executor":
+                remainder = re.sub(
+                    rb'(?m)^("[^"\r\n]*/zerospace-task" routine (?:start|finish) [^\r\n]*?--instructions )R[0-9]+\.[0-9]+(?=\s|$)',
+                    rb"\g<1>" + instructions, remainder,
+                )
+            stamped = stamped[:role_end] + newline + b"Instructions: " + instructions + remainder
         if data != stamped:
             if current != target:
                 detail = f"{name}: {current.decode()} -> {target.decode()}"

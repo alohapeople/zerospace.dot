@@ -1,6 +1,6 @@
 # ZeroSpace for macOS
 
-ZeroSpace connects Codex on your Mac to local tools and messaging. R293 is the current installer for Apple Silicon. Its minimum target is macOS 14.
+ZeroSpace connects Codex on your Mac to local tools and messaging. R294 is the current installer for Apple Silicon. Its minimum target is macOS 14.
 
 ## Install
 
@@ -76,6 +76,15 @@ Open `~/Applications/ZeroSpace Panel.app` or run `"$HOME/Library/Application Sup
 - The panel receives live updates from ZeroSpace Data while the window is open. It preserves filters and expanded rows as records change and reconnects after an interruption.
 - If the panel is moved or removed, other ZeroSpace services can still start. Reinstalling the same release can restore a missing panel without replacing an unrelated app at its destination.
 
+### R294 · Routine execution, status checks and quota reporting
+
+- Simulator keeps follow-up messages on the same Relay connection and reports a pending command when its turn ends. Routine instructions keep the revision in the start and finish examples aligned with the active guide.
+- The Panel tracks Mac permissions separately during a refresh. A permission that needs a new check stays unverified until its result arrives.
+- Task records the observation time for each provider. A late report of an older Gemini balance no longer replaces a newer reading.
+- The model gateway uses interactive scheduling on macOS. Status checks reuse unchanged information when it is safe to do so.
+- Onboarding explains how to send a requested contact card to the confirmed destination.
+- The installer keeps its window open when the main button is disabled, including before language selection and while an update starts.
+
 ### R293 · Panel updates, permissions and model selection
 
 - Doctor can check the running Panel version, close the window and restart the Panel. Updates wait for a confirmed exit and verify the replacement when reopening a previously open Panel.
@@ -145,7 +154,7 @@ You can give Zero a name and an optional emoji, or restore 🌑 Zero.
 
 If your Dot link predates the cloud relay, pair again. Existing cloud links remain active. Updating the onboarding text does not rewrite an existing Dot automation. Only forward requests the user has authorized. The new automation trusts original requests from ZeroSpace conversations for the specific action requested.
 
-To update from R292, run the same installation commands. The launcher asks Doctor to schedule the update and keeps the existing permissions app. If the older Panel cannot close automatically, quit it normally and retry after checking the update receipt. Older installations that still use the integrated license host need a separate permissions app migration. Check the update receipt with the following command.
+To update from R292 or R293, run the same installation commands. The launcher asks Doctor to schedule the update and keeps the existing permissions app. If the older Panel cannot close automatically, quit it normally and retry after checking the update receipt. Older installations that still use the integrated license host need a separate permissions app migration. Check the update receipt with the following command.
 
 ```sh
 "$HOME/Library/Application Support/ZeroSpace/bin/zerospace" doctor update --json

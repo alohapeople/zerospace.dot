@@ -548,7 +548,7 @@ def _gateway_maintenance_locked(root, operation, transaction_id, *, home=None, r
             if form is None and job_pid() is None:
                 marker.unlink(missing_ok=True)
                 return {'status': 'inactive'}  # Rollback can restore an absent pre-upgrade registration.
-            if form is None or (form == 'native') != (registration.preferred_form(root) == 'native'):
+            if form is None or (form in registration.NATIVE_FORMS) != (registration.preferred_form(root) == 'native'):
                 raise RuntimeError('gateway_registration_mismatch')
             pid = job_pid()
             if not pid and registration.disabled(call(['print-disabled', f'gui/{os.getuid()}'])):
@@ -558,7 +558,7 @@ def _gateway_maintenance_locked(root, operation, transaction_id, *, home=None, r
                 if call(['bootstrap', f'gui/{os.getuid()}', str(plist)]).returncode:
                     # A failed tool receipt does not prove the job failed to load.
                     raise RuntimeError('gateway_resume_unconfirmed' if job_pid() is not None else 'gateway_resume_failed')
-            if form != 'native':
+            if form not in registration.NATIVE_FORMS:
                 call(['kickstart', target])
             deadline = clock() + (budget(30) if budget else 30)
             while not ready():
